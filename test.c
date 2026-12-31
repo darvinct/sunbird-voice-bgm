@@ -6,6 +6,8 @@ static int comm(void*s){return 7;}
 static int sample(void*s){return 48000;}
 static int two(void*s){return 2;}
 #define send(x) command((const Byte*)x,sizeof(x)-1)
+static char snap[16];
+static void capture(void*s,const Byte*b,Z n){assert(n==15);memcpy(snap,b,n);snap[n]=0;}
 int main(int argc,char**argv){
  assert(argc==2);FILE*f=fopen(argv[1],"rb");assert(f);
  send("B");used=fread(raw,1,MAX,f);fclose(f);
@@ -28,6 +30,11 @@ int main(int argc,char**argv){
  send("V15");mix(s,buf,480);send("H");render(0,0,local,480);
  for(int i=0;i<480;i++)assert(!local[i]);
  send("P");mix(s,buf,480);send("S");assert(put==take);send("P");
+ send("H");assert(!strcmp(send("J100"),"ok")&&cursor==4410&&!playing&&put==take);
+ bgm((const Byte*)"Q",1,capture,0);assert(!strncmp(snap,"000100,",7)&&snap[14]=='1');
+ send("P");mix(s,buf,480);assert(put>take);
+ send("J200");assert(cursor==8820&&playing&&put==take);send("Jx");assert(cursor==8820);
+ send("J999999");assert(cursor==total-1);send("J0");assert(cursor==0&&playing);
  int changed=0;
  for(int i=0;i<25;i++){memset(buf,0,sizeof buf);mix(s,buf,480);for(int j=0;j<480;j++)changed+=buf[j]!=0;}
  assert(changed>2000);send("H");double pos=cursor;mix(s,buf,480);assert(cursor==pos);

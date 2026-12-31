@@ -203,6 +203,18 @@ static const char* command(const Byte*p,Z len){
   if((len-1)%2||(len-1)/2>MAX-used)return "File terlalu besar";
   for(Z i=1;i<len;i+=2){int a=hex(p[i]),b=hex(p[i+1]);if(a<0||b<0)return "Data salah";raw[used++]=a*16+b;}break;
  case 'F':return decode();
+ case 'J':{
+  if(!total||!hz||offset<used)return "Pilih MP3 dulu";
+  if(len<2||len>7)return "Posisi tidak valid";
+  long ms=0;
+  for(Z i=1;i<len;i++){
+   if(p[i]<'0'||p[i]>'9')return "Posisi tidak valid";
+   ms=ms*10+p[i]-'0';
+  }
+  long frame=ms*hz/1000;
+  cursor=frame>=total?total-1:frame;
+  flushMusic();break;
+ }
  case 'V':{
   if(len<2||len>4)return "Volume tidak valid";
   int pct=0;
@@ -228,6 +240,18 @@ static const char* command(const Byte*p,Z len){
 }
 EXPORT void bgm(const Byte*p,Z len,Reply reply,void*slot){
  while(!lock()){}
+ // Snapshot under the same lock as mixing. No allocation on the audio thread.
+ if(len==1&&p[0]=='Q'){
+  int valid=total>0&&hz>0&&offset==used;
+  long elapsed=valid?(long)(cursor*1000/hz):0;
+  long duration=valid?((long)total*1000+hz-1)/hz:0;
+  int live=stream&&now()-last<FRESH_MS,playingNow=playing;
+  unlock();
+  Byte answer[15]="000000,000000,0";
+  for(int i=5;i>=0;i--){answer[i]='0'+elapsed%10;answer[i+7]='0'+duration%10;elapsed/=10;duration/=10;}
+  answer[14]='0'+live+2*playingNow;
+  reply(slot,answer,sizeof answer);return;
+ }
  const char*msg=command(p,len);
  int want=listen&&(playing||take!=put);
  int manage=len&&(p[0]=='P'||p[0]=='M'||p[0]=='B'||p[0]=='S'||p[0]=='H'||p[0]=='T');
