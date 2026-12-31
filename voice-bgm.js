@@ -1,17 +1,17 @@
 // @description Voice BGM • MP3 lokal untuk input komunikasi AAudio (uji coba)
 // @author Voice BGM
-// @version 0.2.0
+// @version 0.3.0
 // @platform android-arm64
 // @permissions native file-picker
 
-const digest = "0a9650194abc3fe0851fa3dfc96a8fe680f4518cdb6a4d38d1192f057f7b8ee2";
+const digest = "85ed871be363d3a8f768111426549d4f334dcfc7896a6552e6808373a2202dbc";
 let id, pending, loading=false, song="";
 const toast = text => phoenix.ui.toast(String(text));
 const call = arg => phoenix.native.call(id, "bgm", arg);
 const hex = Array.from({length:256},(_,n)=>n.toString(16).padStart(2,"0"));
 const volume = n => "V"+String.fromCharCode(40+Math.round(n));
 const gain=n=>"G"+String.fromCharCode(35+Math.round(n));
-let watching=false;
+let watching=false, ticket=0;
 async function watch(){
   if(watching)return;
   watching=true;
@@ -20,6 +20,7 @@ async function watch(){
       await phoenix.sleep(400);
       const state=call("T");
       if(state==="off")break;
+      if(state==="paused"){toast("Input berubah atau terputus. Cek mic lalu tekan Putar / lanjut.");break;}
       if(state==="disconnected")toast("Output HP terputus. Matikan dan nyalakan Dengar BGM.");
     }
   }catch(e){toast(String(e));}finally{watching=false;}
@@ -28,7 +29,7 @@ async function start(){
   if(id!==undefined)return;
   if(!phoenix.native)throw Error("Izinkan Native lalu aktifkan ulang plugin.");
   if(!pending){
-    const url=cfg.url.trim().replace("/darvinct/sunbird-voice-bgm/main/libbgm.so","/darvinct/sunbird-voice-bgm/main/libbgm-v02.so");
+    const url=cfg.url.trim().replace("/darvinct/sunbird-voice-bgm/main/libbgm-v02.so","/darvinct/sunbird-voice-bgm/main/libbgm-v03.so").replace("/darvinct/sunbird-voice-bgm/main/libbgm.so","/darvinct/sunbird-voice-bgm/main/libbgm-v03.so");
     if(!url.startsWith("https://"))throw Error("Isi link HTTPS libbgm.so dulu.");
     pending=phoenix.native.load(url,digest).then(handle=>{
       id=handle;
@@ -41,13 +42,23 @@ const run=fn=>()=>{Promise.resolve().then(fn).catch(e=>toast(e.message||e));};
 const control=key=>run(async()=>{
   await start();
   if(loading&&key==="P")return toast("Tunggu MP3 selesai diproses.");
-  const result=call(key);
+  const attempt=key==="?"?ticket:++ticket;
+  let result=call(key);
+  if(key==="P"&&result==="waiting"){
+    toast("Menunggu mic VC hingga 4 detik…");
+    for(let i=0;i<16&&result==="waiting";i++){
+      await phoenix.sleep(250);
+      if(attempt!==ticket||loading)return;
+      result=call("P");
+    }
+    if(result==="waiting")return toast(call("?"));
+  }
   toast(result+(key==="?"&&song?" • "+song:""));
   if(key==="P")watch();
 });
 async function choose(){
   if(loading)return;
-  loading=true;
+  ticket++;loading=true;
   try{
     await start();
     if(!phoenix.pickFile)throw Error("Pemilih file belum tersedia.");
@@ -73,7 +84,8 @@ async function choose(){
   }finally{loading=false;}
 }
 const cfg=phoenix.settings.define({
-  url:{type:"text",title:"Link HTTPS libbgm.so",default:"https://raw.githubusercontent.com/darvinct/sunbird-voice-bgm/main/libbgm-v02.so"},
+  url:{type:"text",title:"Link HTTPS libbgm.so",default:"https://raw.githubusercontent.com/darvinct/sunbird-voice-bgm/main/libbgm-v03.so"},
+  early:{type:"switch",title:"Siapkan mixer otomatis",description:"Aktif saat plugin dimuat, sebelum kamu masuk VC. Lagu tetap diputar manual.",default:true},
   init:{type:"button",title:"Aktifkan mixer sebelum masuk VC",onPress:run(async()=>{await start();toast("Mixer siap. Masuk VC lalu cek input.");})},
   check:{type:"button",title:"Cek input & lagu",onPress:control("?")},
   file:{type:"button",title:"Pilih MP3",description:"Maks. 16 MiB dan 8 menit • hanya di HP",onPress:run(choose)},
@@ -87,3 +99,4 @@ const cfg=phoenix.settings.define({
   pause:{type:"button",title:"Jeda",onPress:control("H")},
   stop:{type:"button",title:"Stop & kembali ke awal",onPress:control("S")}
 });
+if(cfg.early&&phoenix.native)start().catch(()=>toast("Mixer belum siap. Tekan Aktifkan mixer sebelum masuk VC."));

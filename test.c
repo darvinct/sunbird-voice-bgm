@@ -32,7 +32,14 @@ int main(int argc,char**argv){
  pcm[0]=32767;cursor=0;buf[0]=32600;mix(s,buf,1);assert(buf[0]==32767);
  float pair[2]={0};channels=format=two;cursor=0;mix(s,pair,1);assert(pair[0]==pair[1]&&pair[0]>0.14);
  preset=one;pos=cursor;mix(s,pair,1);assert(cursor==pos);
- preset=comm;last-=1000;mix(s,pair,1);assert(!playing);
+ preset=comm;last-=1000;assert(!strcmp(send("T"),"on"));
+ mix(s,pair,1);assert(playing&&cursor>pos);
+ last-=3200;assert(!strcmp(send("T"),"paused"));assert(!playing);
+ assert(!strcmp(send("P"),"waiting"));
+ mix(s,pair,1);assert(!playing);send("P");assert(playing);
+ mix(&pair,pair,1);assert(!playing);assert(!strcmp(send("T"),"paused"));
+ send("S");assert(!strcmp(send("T"),"off"));
+ preset=one;last-=5000;mix(s,pair,1);assert(strstr(send("?"),"preset"));
  sunbird_native_unload();assert(!active);
  puts("PASS");
 }

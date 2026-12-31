@@ -34,6 +34,16 @@ static int used,offset,total,hz,playing,volume=15,repeat;
 static double cursor;
 static void *stream;
 static long last;
+#define FRESH_MS 650
+#define GRACE_MS 3000
+static _Atomic long otherInput,badFormat;
+static int pausedByInput;
+static const char *inputStatus(long t){
+ if(badFormat && t-badFormat<FRESH_MS)return "AAudio aktif, format mic belum didukung";
+ if(otherInput && t-otherInput<FRESH_MS)return "AAudio aktif, preset mic bukan komunikasi";
+ if(stream)return "Input VC terhenti. Cek mute atau sambungkan ulang VC.";
+ return "Belum ada input AAudio. Aktifkan mixer sebelum masuk VC.";
+}
 // Local output uses only decoded music, before applying the VC gain.
 // Queue is protected by the existing nonblocking audio lock.
 #define CAP 8192
@@ -57,7 +67,7 @@ static int render(void*s,void*u,void*b,int n){
  short *dst=b;
  memset(dst,0,(Z)n*sizeof(short));
  if(!active||!lock())return 0;
- if(listen&&now()-last<650){
+ if(listen&&now()-last<FRESH_MS){
   for(int i=0;i<n&&take!=put;i++)dst[i]=(int)queue[take++%CAP]*localGain/100;
  }
  unlock();return 0;
@@ -96,12 +106,17 @@ static int openOutput(void){
 }
 
 static void mix(void *s,void *out,int n){
- if(!active||!out||n<=0||n>32768||direction(s)!=1||preset(s)!=7)return;
+ if(!active||!out||n<=0||n>32768||direction(s)!=1)return;
+ if(preset(s)!=7){otherInput=now();return;}
  int r=rate(s),ch=channels(s),fmt=format(s);
- if(r<8000||r>192000||ch<1||ch>2||(fmt!=1&&fmt!=2)||!lock())return;
+ if(r<8000||r>192000||ch<1||ch>2||(fmt!=1&&fmt!=2)){badFormat=now();return;}
+ if(!lock())return;
  long t=now();
  if(!active){unlock();return;}
- if(stream!=s||t-last>650){stream=s;playing=0;flushMusic();}
+ if(stream!=s||t-last>=GRACE_MS){
+  if(playing)pausedByInput=1;
+  stream=s;playing=0;flushMusic();
+ }else if(t-last>=FRESH_MS)flushMusic();
  last=t;
  for(int i=0;playing&&i<n;i++){
   if(cursor>=total){cursor=0;if(!repeat){playing=0;break;}}
@@ -152,7 +167,7 @@ EXPORT int sunbird_native_init(const Api*a){
 }
 EXPORT void sunbird_native_unload(void){
  active=0;closeOutput();while(!lock()){}
- flushMusic();playing=total=used=offset=hz=0;cursor=last=0;stream=0;unlock();
+ flushMusic();playing=total=used=offset=hz=0;cursor=last=0;stream=0;otherInput=badFormat=pausedByInput=0;unlock();
 }
 static const char* decode(void){
  for(int i=0;i<64&&offset<used;i++){
@@ -172,11 +187,17 @@ static const char* decode(void){
 static int hex(Byte b){return b>='0'&&b<='9'?b-48:b>='a'&&b<='f'?b-87:-1;}
 static const char* command(const Byte*p,Z len){
  if(!len)return "Data kosong";
- int live=stream&&now()-last<650;
+ long t=now();
+ int live=stream&&t-last<FRESH_MS;
+ if(playing&&t-last>=GRACE_MS){playing=0;pausedByInput=1;flushMusic();}
+ if(p[0]=='B'||p[0]=='H'||p[0]=='S')pausedByInput=0;
  switch(p[0]){
  case 'M':listen=len==2&&p[1]=='1';flushMusic();break;
  case 'G':if(len==2&&p[1]>=35&&p[1]<=115)localGain=p[1]-35;break;
- case 'T':if(!live){playing=0;flushMusic();}return playing||(listen&&take!=put)?"on":"off";
+ case 'T':
+  if(pausedByInput)return "paused";
+  if(!live)flushMusic();
+  return playing||(listen&&take!=put)?"on":"off";
  case 'B':flushMusic();playing=total=used=offset=hz=0;cursor=0;mp3dec_init(&dec);break;
  case 'D':
   if((len-1)%2||(len-1)/2>MAX-used)return "File terlalu besar";
@@ -184,13 +205,15 @@ static const char* command(const Byte*p,Z len){
  case 'F':return decode();
  case 'V':if(len==2&&p[1]>=40&&p[1]<=90)volume=p[1]-40;break;
  case 'L':repeat=len==2&&p[1]=='1';break;
- case 'P':if(!live)return "Input AAudio belum terdeteksi. Coba masuk ulang VC.";
+ case 'P':
   if(!total||offset<used)return "Pilih MP3 dulu";
+  if(!live)return "waiting";
+  pausedByInput=0;
   if(!playing)flushMusic();
   playing=1;return "BGM berjalan";
  case 'H':flushMusic();playing=0;return "Dijeda";
  case 'S':flushMusic();playing=0;cursor=0;return "Berhenti";
- case '?':return !live?"Input AAudio komunikasi tidak terdeteksi":playing?"Mic + BGM sedang dicampur":"Input terdeteksi, BGM diam";
+ case '?':return !live?inputStatus(t):pausedByInput?"Mic kembali. Tekan Putar / lanjut.":playing?"Mic + BGM sedang dicampur":"Input terdeteksi, BGM diam";
  }
  return "ok";
 }
