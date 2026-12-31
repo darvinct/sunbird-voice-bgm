@@ -1,1 +1,31 @@
-# sunbird-voice-bgm
+# Voice BGM 0.1.0 • uji coba Android ARM64
+
+Dibuat untuk API Sunbird 0.9.0 (sunbird-tools/sunbird b0b1c56), Android 9+ dengan proses Discord ARM64. Belum diuji pada HP atau VC asli. Ini bukan APK. Tidak perlu bot. Plugin memproses satu MP3 secara lokal, tanpa fitur upload lagu atau rekaman mic. Hasil mix masuk ke input Discord, tanpa monitor di speaker sendiri.
+
+## Pasang sekali
+
+1. Salin link berikut ke Settings → Sunbird → Plugins dan instal.
+
+   https://raw.githubusercontent.com/darvinct/sunbird-voice-bgm/main/voice-bgm.js
+
+2. Tinjau izin Native. Modul ini menjalankan kode dalam proses Discord. Hanya gunakan salinan yang kamu percaya. Hash SHA-256 modul sudah ada di JS.
+3. Link libbgm.so sudah terisi. Sebelum masuk voice, tekan Aktifkan mixer. Jika muncul konfirmasi modul, setujui setelah meninjau lalu tekan lagi jika diperlukan. Aktifkan mixer kembali setelah restart aplikasi.
+
+## Pakai di VC
+
+1. Masuk VC uji dengan teman. Ketuk Cek input & lagu. Jika input belum terdeteksi, keluar dan masuk lagi setelah mixer aktif. Jika tetap tidak terdeteksi, jalur audio build ini kemungkinan tidak cocok. Pemutar tidak akan mulai tanpa input yang cocok.
+2. Pilih MP3 lokal (maksimal 16 MiB, durasi di bawah 8 menit, sample rate tetap). Tunggu pesan Siap. Mulai dari 10–15%, tekan Putar. Minta teman mengecek sambil kamu bicara dan saat kamu diam. Gunakan headphone. Pengaturan peredam noise, sensitivitas dan push-to-talk dapat memotong musik. Indikator hanya membuktikan pencampuran lokal.
+3. Jeda untuk melanjutkan nanti, Stop untuk kembali ke awal. Hentikan sebelum pindah VC atau merekam pesan suara. Tombol mute Discord tetap mengatur transmisi. Posisi lagu bisa tetap berjalan saat mute. File harus dipilih lagi setelah plugin dimuat ulang.
+4. Hanya AAudio read atau data callback dengan preset VOICE_COMMUNICATION, PCM 16-bit/float mono atau stereo. Jalur Java AudioRecord dan OpenSL ES tidak tercakup. Modul mengenali jenis input, tidak dapat membedakan VC dari pemakai input komunikasi lain dalam proses yang sama. Setelah jeda input lebih dari 650 ms atau pergantian stream, tekan Putar lagi. Jika tidak stabil, matikan plugin dan mulai ulang Discord.
+
+## Pengembang
+
+mixer.c memakai API native Sunbird v1. minimp3.h dari lieff/minimp3 commit 928adbca79502dbeb4cd6dc8194c31c36228e221 (lihat [sumber dan lisensi asli](https://github.com/lieff/minimp3/tree/928adbca79502dbeb4cd6dc8194c31c36228e221)). Ambil minimp3.h dari commit itu sebelum kompilasi. Build ulang dengan Clang NDK, lalu sesuaikan digest pada JS jika biner berubah.
+
+    aarch64-linux-android28-clang -shared -fPIC -O2 -fvisibility=hidden -Wl,--version-script=exports.map -Wl,-z,max-page-size=16384 mixer.c -ldl -o libbgm.so
+    sha256sum libbgm.so
+    node test.js
+    ffmpeg -f lavfi -i sine=frequency=380:duration=0.4 -ac 2 -ar 44100 test.mp3
+    clang -O2 test.c -ldl -o test && ./test test.mp3
+
+Biner paket dikompilasi silang dengan Zig cc 0.13 untuk aarch64-linux-android, menggunakan stub link libc/libdl. Tes C dijalankan pada host Linux dengan input simulasi. Tes JS menggunakan mock Phoenix. Belum ada verifikasi pemuatan biner atau callback pada perangkat.
