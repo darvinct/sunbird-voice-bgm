@@ -66,19 +66,61 @@ static int unpack(P image){
  }
  enter();current=slot;sw=w;sh=h;ready=1;leave();return 1;
 }
-static void scale(U *dst,int rs,int ps,int w,int h,const U *src,int a,int b,int chroma,int flip,int crop){
- double sx=(double)a/w,sy=(double)b/h;
+// Quarter turns clockwise. Frame coordinates precede Discord's portrait correction.
+static _Atomic int sensorTurns=-1,manualTurns=-1,videoTurns=0;
+typedef struct {uint32_t tag;uint8_t type;uint32_t count;const int32_t *values;} Entry;
+static int (*cameraOpen)(P,const char*,P,P*);
+static int (*characteristics)(P,const char*,P*);
+static int (*entryFor)(P,uint32_t,Entry*);
+static void (*releaseMetadata)(P),(*setInt)(P,const char*,int32_t);
+static int turns(int degrees){
+ return degrees%90?0:((degrees/90)%4+4)%4;
+}
+static int opened(P manager,const char*id,P callbacks,P *device){
+ int sensor=-1;P metadata=0;
+ if(manager&&id&&!characteristics(manager,id,&metadata)&&metadata){
+  Entry e={0};
+  // ACAMERA_SENSOR_ORIENTATION, ACAMERA_TYPE_INT32
+  if(!entryFor(metadata,(14u<<16)+14u,&e)&&e.type==1&&e.count==1&&e.values&&*e.values%90==0)
+   sensor=turns(*e.values);
+  releaseMetadata(metadata);
+ }
+ int rc=cameraOpen(manager,id,callbacks,device);
+ if(!rc)sensorTurns=sensor;
+ return rc;
+}
+static int correction(int w,int h){
+ int m=manualTurns,s=sensorTurns;
+ if(m>=0)return m;
+ if(s>=0)return (4-s)%4;
+ // Most front cameras have a 270-degree sensor. No change on upright buffers.
+ return w>h?1:0;
+}
+static void scale(U *dst,int rs,int ps,int w,int h,const U *src,int a,int b,int chroma,int flip,int crop,int rot,int vertical){
+ int rw=(rot&1)?b:a,rh=(rot&1)?a:b;
+ double sx=(double)rw/w,sy=(double)rh/h;
  double d=(sx>sy)==crop?sy:sx;
  int map[1920];
  for(int x=0;x<w;x++){
-  double u=(x+.5-w*.5)*d+a*.5;
-  map[x]=u<0||u>=a?-1:flip?a-1-(int)u:(int)u;
+  double u=(x+.5-w*.5)*d+rw*.5;
+  map[x]=u<0||u>=rw?-1:flip&&!vertical?rw-1-(int)u:(int)u;
  }
  U black=chroma?128:16;
  for(int y=0;y<h;y++){
-  double v=(y+.5-h*.5)*d+b*.5;
-  const U *line=src&&v>=0&&v<b?src+(int)v*a:0;
-  for(int x=0;x<w;x++)dst[(I)y*rs+x*ps]=line&&map[x]>=0?line[map[x]]:black;
+  double v=(y+.5-h*.5)*d+rh*.5;
+  int j=v<0||v>=rh?-1:flip&&vertical?rh-1-(int)v:(int)v;
+  for(int x=0;x<w;x++){
+   int i=map[x];U value=black;
+   if(src&&i>=0&&j>=0){
+    switch(rot){
+     case 0:value=src[j*a+i];break;
+     case 1:value=src[(b-1-i)*a+j];break;
+     case 2:value=src[(b-1-j)*a+a-1-i];break;
+     case 3:value=src[i*a+a-1-j];break;
+    }
+   }
+   dst[(I)y*rs+x*ps]=value;
+  }
  }
 }
 // Match only a reader whose surface was submitted as an NDK camera output.
@@ -171,6 +213,7 @@ static void goneAsync(P img,int fence){forget(img);dropAsync(img,fence);}
 static int build(Frame*f){
  int w=0,h=0,fmt=0;
  if(format(f->image,&fmt)||fmt!=35||width(f->image,&w)||height(f->image,&h)||!valid(w,h))return 0;
+ int fix=correction(w,h),rot=(videoTurns+fix)%4;
  for(int k=0;k<3;k++){
   int rs=0,ps=0,a=k?w/2:w,b=k?h/2:h;
   if(row(f->image,k,&rs)||step(f->image,k,&ps)||rs<=0||rs>16384||ps<=0||ps>4||rs<(a-1)*ps+1)return 0;
@@ -181,7 +224,7 @@ static int build(Frame*f){
   memset(p,k?128:16,n);
   if(ready){
    int off=k?sw*sh+(k-1)*sw*sh/4:0;
-   scale(p,rs,ps,a,b,frames[current]+off,k?sw/2:sw,k?sh/2:sh,k,f->flip,f->crop);
+   scale(p,rs,ps,a,b,frames[current]+off,k?sw/2:sw,k?sh/2:sh,k,f->flip,f->crop,rot,fix&1);
   }
  }
  f->video=ready;
@@ -227,6 +270,13 @@ static int session(void){
  if(!fmt)goto done;
  err=3;
  if(!getInt(fmt,"width",&w)||!getInt(fmt,"height",&h)||!valid(w,h))goto done;
+ int degrees=0;
+ if(setInt&&getInt(fmt,"rotation-degrees",&degrees)){
+  // Apply file rotation once when rendering, instead of rotating the codec surface.
+  setInt(fmt,"rotation-degrees",0);
+  if(!getString(fmt,"mime",&mime)||!mime)goto done;
+ }
+ videoTurns=turns(degrees);
  err=4;
  codec=decoder(mime);
  if(!codec||readerNew(w,h,35,4,&reader)||getWin(reader,&win)||
@@ -307,6 +357,9 @@ static const char *command(const U*p,Z len){
  if(!len)return "Perintah kosong";
  switch(*p){
  case 'E':enabled=len==2&&p[1]=='1';if(!enabled){seen=replaced=0;problem=matched=partial=0;}break;
+ case 'A':
+  if(len!=2||p[1]<'0'||p[1]>'4')return "Rotasi tidak valid";
+  manualTurns=p[1]=='4'?-1:p[1]-'0';break;
  case 'M':mirror=len==2&&p[1]=='1';break;
  case 'L':loop=len==2&&p[1]=='1';break;
  case 'F':fill=len==2&&p[1]=='1';break;
@@ -356,6 +409,7 @@ EXPORT int sunbird_native_init(const Api*a){
  P m=dlopen("libmediandk.so",2),c=dlopen("libcamera2ndk.so",2);
  if(!m||!c)return 2;
  #define GET(v,n) if(!(v=dlsym(m,#n)))return 3
+ setInt=dlsym(m,"AMediaFormat_setInt32");
  GET(exNew,AMediaExtractor_new);GET(exDelete,AMediaExtractor_delete);
  GET(setFd,AMediaExtractor_setDataSourceFd);GET(tracks,AMediaExtractor_getTrackCount);
  GET(trackFormat,AMediaExtractor_getTrackFormat);GET(selectTrack,AMediaExtractor_selectTrack);
@@ -370,6 +424,13 @@ EXPORT int sunbird_native_init(const Api*a){
  GET(width,AImage_getWidth);GET(height,AImage_getHeight);GET(format,AImage_getFormat);
  GET(row,AImage_getPlaneRowStride);GET(step,AImage_getPlanePixelStride);
  #define HOOK(lib,sym,fn,orig) do{P addr=dlsym(lib,#sym);if(!addr||a->hook(a->ctx,addr,fn,(P*)&orig))return 4;}while(0)
+ sensorTurns=-1;
+ characteristics=dlsym(c,"ACameraManager_getCameraCharacteristics");
+ entryFor=dlsym(c,"ACameraMetadata_getConstEntry");
+ releaseMetadata=dlsym(c,"ACameraMetadata_free");
+ P openAddr=dlsym(c,"ACameraManager_openCamera");
+ if(openAddr&&characteristics&&entryFor&&releaseMetadata)
+  a->hook(a->ctx,openAddr,opened,(P*)&cameraOpen);
  HOOK(m,AImageReader_getWindow,windowHook,getWin);
  HOOK(m,AImageReader_delete,readerGone,dropReader);
  HOOK(c,ACaptureSessionOutput_create,cameraHook,capture);

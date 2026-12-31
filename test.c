@@ -20,9 +20,12 @@ int main(int argc,char**argv){
  assert(local[0]==4000&&buf[0]==12400);
  send("M0");cursor=0;buf[0]=10000;mix(s,buf,1);render(0,0,local,1);
  assert(!local[0]&&buf[0]==12400);
- send("M1");send("G-");send("V(");cursor=0;buf[0]=10000;
+ send("M1");send("G-");send("V0");cursor=0;buf[0]=10000;
  mix(s,buf,1);render(0,0,local,1);assert(local[0]==1600&&buf[0]==10000);
- send("V7");mix(s,buf,480);send("H");render(0,0,local,480);
+ send("V100");cursor=0;buf[0]=0;mix(s,buf,1);assert(buf[0]==16000);
+ send("V101");assert(volume==100);send("V99");assert(volume==99);
+ send("V50");cursor=0;buf[0]=0;mix(s,buf,1);assert(buf[0]==8000);
+ send("V15");mix(s,buf,480);send("H");render(0,0,local,480);
  for(int i=0;i<480;i++)assert(!local[i]);
  send("P");mix(s,buf,480);send("S");assert(put==take);send("P");
  int changed=0;

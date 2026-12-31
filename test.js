@@ -8,8 +8,8 @@ const phoenix={settings:{define(s){ui=s;return {level:15,monitor:true,localLevel
 vm.runInNewContext(fs.readFileSync("voice-bgm.js","utf8"),{phoenix});
 ui.file.onPress();
 setImmediate(()=>{assert.equal(received,bytes.toString("hex"));assert(messages.includes("Siap • test.mp3"));
- ui.monitor.onChange(false);ui.localLevel.onChange(10);ui.monitor.onChange(true);ui.play.onPress();ui.pause.onPress();ui.stop.onPress();
- setImmediate(()=>{assert.deepEqual(events,["G<","M1","V7","L0","B","F","M0","G-","M1","P","H","S"]);console.log("PASS")})});
+ assert.equal(ui.level.max,100);ui.level.onChange(100);ui.monitor.onChange(false);ui.localLevel.onChange(10);ui.monitor.onChange(true);ui.play.onPress();ui.pause.onPress();ui.stop.onPress();
+ setImmediate(()=>{assert.deepEqual(events,["G<","M1","V15","L0","B","F","V100","M0","G-","M1","P","H","S"]);console.log("PASS")})});
 
 async function retryTest(cancel,limit){
  let cfg,tries=0,notices=[];

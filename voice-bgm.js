@@ -1,15 +1,15 @@
 // @description Voice BGM • MP3 lokal untuk input komunikasi AAudio (uji coba)
 // @author Voice BGM
-// @version 0.3.0
+// @version 0.4.0
 // @platform android-arm64
 // @permissions native file-picker
 
-const digest = "85ed871be363d3a8f768111426549d4f334dcfc7896a6552e6808373a2202dbc";
+const digest = "0529f28d7a19caa5c100195e9f1124acf92d70127f43537e5c1a33ec01d7e02f";
 let id, pending, loading=false, song="";
 const toast = text => phoenix.ui.toast(String(text));
 const call = arg => phoenix.native.call(id, "bgm", arg);
 const hex = Array.from({length:256},(_,n)=>n.toString(16).padStart(2,"0"));
-const volume = n => "V"+String.fromCharCode(40+Math.round(n));
+const volume = n => "V"+Math.max(0,Math.min(100,Math.round(n)));
 const gain=n=>"G"+String.fromCharCode(35+Math.round(n));
 let watching=false, ticket=0;
 async function watch(){
@@ -29,7 +29,7 @@ async function start(){
   if(id!==undefined)return;
   if(!phoenix.native)throw Error("Izinkan Native lalu aktifkan ulang plugin.");
   if(!pending){
-    const url=cfg.url.trim().replace("/darvinct/sunbird-voice-bgm/main/libbgm-v02.so","/darvinct/sunbird-voice-bgm/main/libbgm-v03.so").replace("/darvinct/sunbird-voice-bgm/main/libbgm.so","/darvinct/sunbird-voice-bgm/main/libbgm-v03.so");
+    const url=cfg.url.trim().replace(/\/libbgm(?:-v0[123])?\.so$/, "/libbgm-v04.so");
     if(!url.startsWith("https://"))throw Error("Isi link HTTPS libbgm.so dulu.");
     pending=phoenix.native.load(url,digest).then(handle=>{
       id=handle;
@@ -84,7 +84,7 @@ async function choose(){
   }finally{loading=false;}
 }
 const cfg=phoenix.settings.define({
-  url:{type:"text",title:"Link HTTPS libbgm.so",default:"https://raw.githubusercontent.com/darvinct/sunbird-voice-bgm/main/libbgm-v03.so"},
+  url:{type:"text",title:"Link HTTPS libbgm.so",default:"https://raw.githubusercontent.com/darvinct/sunbird-voice-bgm/main/libbgm-v04.so"},
   early:{type:"switch",title:"Siapkan mixer otomatis",description:"Aktif saat plugin dimuat, sebelum kamu masuk VC. Lagu tetap diputar manual.",default:true},
   init:{type:"button",title:"Aktifkan mixer sebelum masuk VC",onPress:run(async()=>{await start();toast("Mixer siap. Masuk VC lalu cek input.");})},
   check:{type:"button",title:"Cek input & lagu",onPress:control("?")},
@@ -93,7 +93,7 @@ const cfg=phoenix.settings.define({
     if(id!==undefined){const result=call(v?"M1":"M0");if(result!=="ok")toast(result);}
   }},
   localLevel:{type:"slider",title:"Volume BGM di HP (%)",min:0,max:80,step:1,default:25,onChange(n){if(id!==undefined)call(gain(n));}},
-  level:{type:"slider",title:"Volume BGM ke VC (%)",min:0,max:50,step:1,default:15,onChange(n){if(id!==undefined)call(volume(n));}},
+  level:{type:"slider",title:"Volume BGM ke VC (%)",min:0,max:100,step:1,default:15,onChange(n){if(id!==undefined)call(volume(n));}},
   loop:{type:"switch",title:"Ulangi lagu",default:false,onChange(v){if(id!==undefined)call(v?"L1":"L0");}},
   play:{type:"button",title:"Putar / lanjut",onPress:control("P")},
   pause:{type:"button",title:"Jeda",onPress:control("H")},

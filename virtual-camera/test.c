@@ -12,16 +12,16 @@ static int target(P r,P*unused){return 0;}
 #define send(s) command((const U*)s,sizeof(s)-1)
 int main(){
  U in[]={1,2,3,4,5,6,7,8},out[16];
- scale(out,4,1,4,4,in,4,2,0,0,0);
+ scale(out,4,1,4,4,in,4,2,0,0,0,0,0);
  assert(out[0]==16&&out[15]==16&&!memcmp(out+4,in,8));
- scale(out,2,1,2,2,in,4,2,0,1,1);
+ scale(out,2,1,2,2,in,4,2,0,1,1,0,0);
  assert(!memcmp(out,(U[]){3,2,7,6},4));
  width=w;height=h;format=yuv;step=ps;row=rs;plane=passthrough;
  getWin=window;capture=target;
  P win;int n;U*ptr=0;
  windowHook(in,&win);cameraHook(win,0);
  mark(in,out);assert(dataHook(out,0,&ptr,&n)==99);
- send("E1");mark(&win,out);assert(dataHook(out,0,&ptr,&n)==99);
+ send("A0");send("E1");mark(&win,out);assert(dataHook(out,0,&ptr,&n)==99);
  mark(in,out);assert(!dataHook(out,0,&ptr,&n)&&ptr[0]==16);forget(out);
  ready=1;sw=4;sh=2;memcpy(frames[0],in,8);
  frames[0][8]=42;frames[0][9]=83;

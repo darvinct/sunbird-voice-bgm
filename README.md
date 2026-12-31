@@ -1,6 +1,6 @@
-# Voice BGM 0.3.0 • uji coba Android ARM64
+# Voice BGM 0.4.0 • uji coba Android ARM64
 
-Dibuat untuk API Sunbird 0.9.0 (sunbird-tools/sunbird b0b1c56), Android 9+ dengan proses Discord ARM64. Belum diuji pada HP atau VC asli. Ini bukan APK. Tidak perlu bot. Plugin memproses satu MP3 secara lokal, tanpa fitur upload lagu atau rekaman mic. Dengar BGM di HP aktif secara default. Volume lokal 25% dan volume ke VC 15% bisa diatur terpisah. Output lokal mengikuti jalur panggilan Android dan hanya berisi musik. Gunakan headset untuk mencegah kebocoran dari speaker ke mic. Ada sedikit latensi. Jika headset dilepas, matikan lalu nyalakan lagi Dengar BGM di HP. Fitur ini memerlukan input VC yang kompatibel dan izin Native. Tidak ada pemutaran mandiri di luar VC.
+Dibuat untuk API Sunbird 0.9.0 (sunbird-tools/sunbird b0b1c56), Android 9+ dengan proses Discord ARM64. Belum diuji pada HP atau VC asli. Ini bukan APK. Tidak perlu bot. Plugin memproses satu MP3 secara lokal, tanpa fitur upload lagu atau rekaman mic. Dengar BGM di HP aktif secara default. Volume awal di HP 25% dan ke VC 15%. Slider VC sekarang 0–100%. Nilai 100% meneruskan amplitudo asli MP3 sebelum dicampur dengan mic. Naikkan bertahap agar suara kamu tetap jelas dan hasil campuran tidak pecah. Output lokal mengikuti jalur panggilan Android dan hanya berisi musik. Gunakan headset untuk mencegah kebocoran dari speaker ke mic. Ada sedikit latensi. Jika headset dilepas, matikan lalu nyalakan lagi Dengar BGM di HP. Fitur ini memerlukan input VC yang kompatibel dan izin Native. Tidak ada pemutaran mandiri di luar VC.
 
 ## Pasang sekali
 
@@ -9,7 +9,7 @@ Dibuat untuk API Sunbird 0.9.0 (sunbird-tools/sunbird b0b1c56), Android 9+ denga
    https://raw.githubusercontent.com/darvinct/sunbird-voice-bgm/main/voice-bgm.js
 
 2. Tinjau izin Native. Modul ini menjalankan kode dalam proses Discord. Hanya gunakan salinan yang kamu percaya. Hash SHA-256 modul sudah ada di JS.
-3. Link libbgm-v03.so sudah terisi. Sebelum masuk voice, tekan Aktifkan mixer. Jika muncul konfirmasi modul, setujui setelah meninjau lalu tekan lagi jika diperlukan. Siapkan mixer otomatis aktif secara default saat plugin dimuat dengan izin Native. Jika sudah di VC ketika memperbarui plugin, keluar dan masuk lagi setelah mixer siap.
+3. Link libbgm-v04.so sudah terisi. Sebelum masuk voice, tekan Aktifkan mixer. Jika muncul konfirmasi modul, setujui setelah meninjau lalu tekan lagi jika diperlukan. Siapkan mixer otomatis aktif secara default saat plugin dimuat dengan izin Native. Jika sudah di VC ketika memperbarui plugin, keluar dan masuk lagi setelah mixer siap.
 
 ## Pakai di VC
 
@@ -22,8 +22,8 @@ Dibuat untuk API Sunbird 0.9.0 (sunbird-tools/sunbird b0b1c56), Android 9+ denga
 
 mixer.c memakai API native Sunbird v1. minimp3.h dari lieff/minimp3 commit 928adbca79502dbeb4cd6dc8194c31c36228e221 (lihat [sumber dan lisensi asli](https://github.com/lieff/minimp3/tree/928adbca79502dbeb4cd6dc8194c31c36228e221)). Ambil minimp3.h dari commit itu sebelum kompilasi. Build ulang dengan Clang NDK, lalu sesuaikan digest pada JS jika biner berubah.
 
-    aarch64-linux-android28-clang -shared -fPIC -O2 -fvisibility=hidden -Wl,--version-script=exports.map -Wl,-z,max-page-size=16384 mixer.c -ldl -o libbgm-v03.so
-    sha256sum libbgm-v03.so
+    aarch64-linux-android28-clang -shared -fPIC -O2 -fvisibility=hidden -Wl,--version-script=exports.map -Wl,-z,max-page-size=16384 mixer.c -ldl -o libbgm-v04.so
+    sha256sum libbgm-v04.so
     node test.js
     ffmpeg -f lavfi -i sine=frequency=380:duration=0.4 -ac 2 -ar 44100 test.mp3
     clang -O2 test.c -ldl -o test && ./test test.mp3

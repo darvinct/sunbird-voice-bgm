@@ -203,7 +203,16 @@ static const char* command(const Byte*p,Z len){
   if((len-1)%2||(len-1)/2>MAX-used)return "File terlalu besar";
   for(Z i=1;i<len;i+=2){int a=hex(p[i]),b=hex(p[i+1]);if(a<0||b<0)return "Data salah";raw[used++]=a*16+b;}break;
  case 'F':return decode();
- case 'V':if(len==2&&p[1]>=40&&p[1]<=90)volume=p[1]-40;break;
+ case 'V':{
+  if(len<2||len>4)return "Volume tidak valid";
+  int pct=0;
+  for(Z i=1;i<len;i++){
+   if(p[i]<'0'||p[i]>'9')return "Volume tidak valid";
+   pct=pct*10+p[i]-'0';
+  }
+  if(pct>100)return "Volume di atas 100%";
+  volume=pct;break;
+ }
  case 'L':repeat=len==2&&p[1]=='1';break;
  case 'P':
   if(!total||offset<used)return "Pilih MP3 dulu";
