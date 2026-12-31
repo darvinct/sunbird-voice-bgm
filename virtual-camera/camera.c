@@ -1,7 +1,8 @@
 // Android arm64, API 30+. Sunbird native ABI v1.
 #include <stdint.h>
 #include <stddef.h>
-#include <string.h>
+extern void *memcpy(void*,const void*,size_t),*memset(void*,int,size_t);
+extern size_t strlen(const char*);
 typedef unsigned char U;
 typedef size_t Z;
 typedef void *P;
@@ -27,8 +28,12 @@ static _Atomic int generation;
 static int lock(void){return !__c11_atomic_exchange(&guard,1,5);}
 static void enter(void){while(!lock())usleep(100);}
 static void leave(void){guard=0;}
-static U frames[2][PIX*3/2];
-static int current,sw,sh;
+static U frames[3][PIX*3/2];
+// Slot 0 stays immutable until the user releases the file.
+static int current,sw,sh,initialW,initialH;
+static _Atomic I started;
+static P activeReader;
+static int (*seekTo)(P,I,int),(*flushCodec)(P);
 typedef struct {int offset,size;I pts;unsigned flags;} Info;
 static P (*exNew)(void),(*trackFormat)(P,Z),(*decoder)(const char*);
 static int (*exDelete)(P),(*setFd)(P,int,I,I),(*selectTrack)(P,Z);
@@ -49,10 +54,10 @@ static int fd=-1,bytes,running;
 static unsigned long worker;
 static int valid(int w,int h){return w>0&&h>0&&w<=1920&&h<=1920&&w*h<=PIX&&!(w%2||h%2);}
 // Copy the decoder surface into packed I420. Never read physical camera pixels.
-static int unpack(P image){
+static int unpack(P image,int slot,int *pw,int *ph){
  int w=0,h=0;
  if(width(image,&w)||height(image,&h)||!valid(w,h))return 0;
- int slot=1-current;
+
  U *dst=frames[slot];
  for(int k=0;k<3;k++){
   int a=k?w/2:w,b=k?h/2:h,rs=0,ps=0,n=0;U *src=0;
@@ -64,7 +69,7 @@ static int unpack(P image){
    dst+=a;
   }
  }
- enter();current=slot;sw=w;sh=h;ready=1;leave();return 1;
+ *pw=w;*ph=h;return 1;
 }
 // Quarter turns clockwise. Frame coordinates precede Discord's portrait correction.
 static _Atomic int sensorTurns=-1,manualTurns=-1,videoTurns=0;
@@ -97,6 +102,10 @@ static int correction(int w,int h){
  return w>h?1:0;
 }
 static void scale(U *dst,int rs,int ps,int w,int h,const U *src,int a,int b,int chroma,int flip,int crop,int rot,int vertical){
+ if(src&&!rot&&!flip&&ps==1&&a==w&&b==h){
+  for(int y=0;y<h;y++)memcpy(dst+(I)y*rs,src+(I)y*w,w);
+  return;
+ }
  int rw=(rot&1)?b:a,rh=(rot&1)?a:b;
  double sx=(double)rw/w,sy=(double)rh/h;
  double d=(sx>sy)==crop?sy:sx;
@@ -166,19 +175,25 @@ static int physicalHook(P win,const char*id,P*out){
  return routeCamera(win)?physicalOutput(win,id,out):reject(out);
 }
 static void readerGone(P r){
- enter();for(int i=0;i<32;i++)if(routes[i].reader==r)routes[i]=(Route){0};leave();dropReader(r);
+ enter();
+ if(activeReader==r){seen=started=replaced=0;activeReader=0;partial=matched=0;}
+ for(int i=0;i<32;i++)if(routes[i].reader==r)routes[i]=(Route){0};leave();dropReader(r);
 }
 typedef struct {P image;U *data[3];int size[3],made,flip,crop,mask,video;} Frame;
 static Frame slots[16];
 static int allocated;
 #define BUDGET (48*1024*1024)
 static int mark(P reader,P image){
- if(!enabled||!image)return 1;
- enter();int camera=0;
+ if(!image)return 1;
+ enter();if(!enabled){leave();return 1;}int camera=0;
  for(int i=0;i<32;i++)if(routes[i].reader==reader&&routes[i].camera)camera=1;
  if(camera){
   I t=now();
-  if(t-seen>1200000){generation++;}
+  if(!seen||t-seen>1200000||activeReader!=reader){
+   if(problem!=3&&problem!=4)problem=0;
+   activeReader=reader;started=t;generation++;partial=replaced=0;
+   if(ready&&initialW){current=0;sw=initialW;sh=initialH;}
+  }
   seen=t;
   int slot=-1;
   for(int i=0;i<16;i++){
@@ -221,7 +236,7 @@ static int build(Frame*f){
   if(n>PIX*3||allocated>BUDGET-n)return 0;
   U *p=malloc(n);if(!p)return 0;
   f->data[k]=p;f->size[k]=n;allocated+=n;
-  memset(p,k?128:16,n);
+  if(!ready||ps!=1||rs!=a)memset(p,k?128:16,n);
   if(ready){
    int off=k?sw*sh+(k-1)*sw*sh/4:0;
    scale(p,rs,ps,a,b,frames[current]+off,k?sw/2:sw,k?sh/2:sh,k,f->flip,f->crop,rot,fix&1);
@@ -238,7 +253,7 @@ static int hardwareHook(P img,P*out){
  leave();return hardware(img,out);
 }
 static int dataHook(P img,int k,U**p,int*n){
- if(!p||!n||k<0||k>2)return plane(img,k,p,n);
+ if(!p||!n||k<0||k>2)return -10004;
  enter();
  for(int i=0;i<16;i++)if(slots[i].image==img){
   Frame*f=slots+i;
@@ -282,20 +297,13 @@ static int session(void){
  if(!codec||readerNew(w,h,35,4,&reader)||getWin(reader,&win)||
     configure(codec,fmt,win,0,0)||begin(codec))goto done;
  live=1;
- int eos=0,doneVideo=0,gen=generation;
- I start=0,first=-1,progress=now(),idle=0;
+ int eos,gen,reused=0;
+ I start,first,progress,interval,previous;
  err=5;
+again:
+ eos=0;gen=generation;start=0;first=-1;progress=now();interval=33333;previous=-1;
  while(!stop){
-  I t=now();
-  if(ready&&(!enabled||!seen||t-seen>1200000||doneVideo)){
-   if(!idle)idle=t;
-   if(doneVideo&&loop&&enabled&&t-seen<=1200000){err=0;break;}
-   if(!doneVideo||generation==gen||!enabled||!seen||t-seen>1200000){usleep(20000);continue;}
-  }
-  if(idle||generation!=gen){
-   if(generation!=gen&&(doneVideo||(first>=0&&start))){err=0;break;}
-   gen=generation;idle=0;progress=now();
-  }
+  if(start&&(generation!=gen||!enabled||!seen||now()-seen>1200000))goto rewindVideo;
   if(!eos){
    I idx=input(codec,1000);
    if(idx>=0){
@@ -312,11 +320,11 @@ static int session(void){
    continue;
   }
   if(info.size>0||!(info.flags&6)){
-   if(first<0)first=info.pts;
-   if(!start&&enabled&&seen&&now()-seen<1200000){start=now();gen=generation;}
-   I target=start+(info.pts-first);
-   if(start&&target-now()>5000000){release(codec,ix,0);break;}
-   while(!stop&&start&&now()<target&&enabled&&now()-seen<1200000)usleep(1500);
+   int opening=first<0;
+   if(info.pts<0||info.pts>86400000000L){release(codec,ix,0);break;}
+   if(opening)first=info.pts;
+   if(previous>=0&&info.pts>previous&&info.pts-previous<=5000000)interval=info.pts-previous;
+   previous=info.pts;
    if(release(codec,ix,1))break;
    P image=0;
    for(int attempt=0;attempt<150&&!stop;attempt++){
@@ -324,15 +332,54 @@ static int session(void){
     usleep(2000);
    }
    if(!image)break;
-   int ok=unpack(image);dropImage(image);if(!ok)break;
-   status=1;progress=now();
+   int a,b;
+   enter();
+   int dst=ready?(current==1?2:1):0;
+   leave();
+   int ok=unpack(image,dst,&a,&b);dropImage(image);if(!ok)break;
+   // Stage the second frame before the camera opens. Anchor timestamps
+   // to the first camera acquisition, never to the file picker.
+   if(!opening&&!start){
+    while(!stop&&(!enabled||!seen||now()-seen>1200000))usleep(8000);
+    if(stop)break;
+    gen=generation;start=started?started:now();
+   }
+   if(start){
+    I target=start+(info.pts-first);
+    if(target-now()>5000000)break;
+    while(!stop&&generation==gen&&enabled&&seen&&now()-seen<=1200000&&now()<target)usleep(1000);
+   }
+   if(stop)break;
+   enter();
+   if(start&&(generation!=gen||!enabled||!seen||now()-seen>1200000)){leave();goto rewindVideo;}
+   if(!dst){initialW=a;initialH=b;}
+   current=dst;sw=a;sh=b;ready=1;status=1;
+   reused=0;
+   leave();progress=now();
+   if(opening&&enabled&&seen&&now()-seen<=1200000){
+    gen=generation;start=now();
+   }
   }else if(release(codec,ix,0))break;
   if(info.flags&4){
    if(first<0)break;
-   if(loop){err=0;break;}
-   doneVideo=1;status=6;
+   if(!start){
+    while(!stop&&(!enabled||!seen||now()-seen>1200000))usleep(8000);
+    gen=generation;start=now();
+   }
+   if(!loop)status=6;
+   I until=start+(previous-first)+interval;
+   while(!stop&&enabled&&seen&&generation==gen&&now()-seen<=1200000&&(!loop||now()<until)){
+    status=loop?1:6;usleep(loop?1000:10000);
+   }
+   goto rewindVideo;
   }
  }
+ if(reused)err=0; // Some codecs accept flush but fail on the next buffer.
+ goto done;
+rewindVideo:
+ // Synchronous MediaCodec can reuse its buffers. Reopen on unsupported seek/flush.
+ if(!stop&&seekTo&&flushCodec&&!seekTo(ex,0,0)&&!flushCodec(codec)){reused=1;goto again;}
+ err=0;
 done:
  if(live)end(codec);
  if(codec)destroy(codec);
@@ -350,13 +397,13 @@ static void reset(void){
  stop=1;
  if(running){pthread_join(worker,0);running=0;}
  if(fd>=0)close(fd);
- fd=-1;bytes=0;enter();ready=0;status=0;problem=0;replaced=0;leave();
+ fd=-1;bytes=0;enter();ready=0;status=0;problem=0;replaced=seen=started=0;activeReader=0;initialW=initialH=current=0;matched=partial=0;leave();
 }
 static int hex(U b){return b>='0'&&b<='9'?b-48:b>='a'&&b<='f'?b-87:-1;}
 static const char *command(const U*p,Z len){
  if(!len)return "Perintah kosong";
  switch(*p){
- case 'E':enabled=len==2&&p[1]=='1';if(!enabled){seen=replaced=0;problem=matched=partial=0;}break;
+ case 'E':enter();enabled=len==2&&p[1]=='1';if(!enabled){seen=started=replaced=0;activeReader=0;problem=matched=partial=0;}leave();break;
  case 'A':
   if(len!=2||p[1]<'0'||p[1]>'4')return "Rotasi tidak valid";
   manualTurns=p[1]=='4'?-1:p[1]-'0';break;
@@ -409,6 +456,7 @@ EXPORT int sunbird_native_init(const Api*a){
  P m=dlopen("libmediandk.so",2),c=dlopen("libcamera2ndk.so",2);
  if(!m||!c)return 2;
  #define GET(v,n) if(!(v=dlsym(m,#n)))return 3
+ seekTo=dlsym(m,"AMediaExtractor_seekTo");flushCodec=dlsym(m,"AMediaCodec_flush");
  setInt=dlsym(m,"AMediaFormat_setInt32");
  GET(exNew,AMediaExtractor_new);GET(exDelete,AMediaExtractor_delete);
  GET(setFd,AMediaExtractor_setDataSourceFd);GET(tracks,AMediaExtractor_getTrackCount);

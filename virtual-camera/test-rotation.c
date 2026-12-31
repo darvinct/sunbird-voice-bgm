@@ -1,3 +1,5 @@
+#undef NDEBUG
+#include <string.h>
 #include <assert.h>
 #include <stdio.h>
 #include "camera.c"

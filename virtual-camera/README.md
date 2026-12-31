@@ -1,4 +1,4 @@
-# Virtual Camera 0.3.0 untuk Sunbird Android
+# Virtual Camera 0.4.0 untuk Sunbird Android
 
 Prototipe untuk Android 11+ dengan proses Discord ARM64. Dibuat terhadap API Sunbird 0.9.0. Plugin terpisah dari Voice BGM. Tidak ada audio MP4, akses jaringan untuk lagu, atau pengunggahan video oleh plugin. Saat kamera dinyalakan, Discord menangani pengiriman gambar ke panggilan.
 
@@ -11,7 +11,7 @@ Prototipe untuk Android 11+ dengan proses Discord ARM64. Dibuat terhadap API Sun
    https://raw.githubusercontent.com/darvinct/sunbird-voice-bgm/main/virtual-camera/virtual-camera.js
 
 2. Tinjau izin Native dan pemilih file. Native berarti modul berjalan dalam proses Discord. Izinkan hanya jika sumbernya kamu percaya.
-3. Link langsung libvcam-v03.so dan hash SHA-256 sudah terisi di JS. Jika muncul permintaan izin tambahan, tinjau lalu tekan Pilih video lagi setelah plugin dimuat. Jangan unggah MP4 ke repo ini.
+3. Link langsung libvcam-v04.so dan hash SHA-256 sudah terisi di JS. Jika muncul permintaan izin tambahan, tinjau lalu tekan Pilih video lagi setelah plugin dimuat. Jangan unggah MP4 ke repo ini.
 
 ## Uji pertama
 
@@ -41,12 +41,12 @@ Modul mencoba memuat lebih awal ketika akses Native tersedia. Mulai ulang Discor
 
 ## Batas pengujian dan pengembangan
 
-Kode hanya menargetkan AImageReader dengan output sesi biasa, shared, physical atau ACameraOutputTarget_create dan akses AImage_getPlaneData untuk YUV_420_888. Video berjalan saat frame kamera masuk, menganggur setelah sekitar 1,2 detik tanpa frame. Loop membuka ulang decoder sehingga bisa ada jeda singkat. Tanpa loop, frame terakhir dipertahankan. Kombinasi rotasi dan mirror diuji simulasi. Penggunaan bersama Voice BGM belum diverifikasi pada perangkat. Tidak ada pengujian perangkat Android, decoder perangkat, atau panggilan Discord asli.
+Kode hanya menargetkan AImageReader dengan output sesi biasa, shared, physical atau ACameraOutputTarget_create dan akses AImage_getPlaneData untuk YUV_420_888. Video berjalan saat frame kamera masuk, menganggur setelah sekitar 1,2 detik tanpa frame. Frame pertama disimpan di RAM dan frame kedua disiapkan sebelum kamera aktif bila tersedia. Saat pembaca kamera baru terdeteksi, plugin langsung memakai frame awal. Loop mencoba menggunakan ulang decoder lewat seek dan flush. Jika gagal, decoder dibuka ulang dan mungkin ada jeda. Waktu buka kamera fisik dan koneksi Discord tetap bergantung pada HP dan jaringan. Tanpa loop, frame terakhir dipertahankan. Kombinasi rotasi dan mirror diuji simulasi. Penggunaan bersama Voice BGM belum diverifikasi pada perangkat. Tidak ada pengujian perangkat Android, decoder perangkat, atau panggilan Discord asli.
 
 Biner ARM64 dibuat dengan Zig cc 0.13 menggunakan stub penautan libc dan libdl. Untuk build ulang dengan Android NDK, perbarui SHA-256 di virtual-camera.js bila biner berubah.
 
-    aarch64-linux-android30-clang -O2 -shared -fPIC -fvisibility=hidden -Wl,--version-script=exports.map -Wl,-z,max-page-size=16384 camera.c -ldl -o libvcam-v03.so
-    sha256sum libvcam-v03.so
+    aarch64-linux-android30-clang -O2 -shared -fPIC -fvisibility=hidden -Wl,--version-script=exports.map -Wl,-z,max-page-size=16384 camera.c -ldl -o libvcam-v04.so
+    sha256sum libvcam-v04.so
 
 Uji Linux dengan mock Phoenix dan mock NDK, tanpa kamera fisik.
 
@@ -57,3 +57,5 @@ Uji Linux dengan mock Phoenix dan mock NDK, tanpa kamera fisik.
     clang -O2 test-routing.c -ldl -pthread -o test-routing && ./test-routing
 
     clang -O2 test-rotation.c -ldl -pthread -o test-rotation && ./test-rotation
+
+    clang -O2 test-start.c -ldl -pthread -o test-start && ./test-start

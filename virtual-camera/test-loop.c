@@ -30,10 +30,14 @@ static void runTest(int repeat){
  if(repeat){assert(rounds>=2&&images>=4);}
  else assert(images==2&&rounds==1&&status==6);
 }
-int main(){
+static int oldLoop(void){
  exNew=newEx;exDelete=fmtDelete=begin=end=destroy=ok;setFd=source;
  tracks=count;trackFormat=fmt;getString=mime;getInt=sizeOf;selectTrack=selectT;
  decoder=codec;readerNew=create;getWin=window;configure=config;input=giveInput;output=giveOutput;release=releaseFrame;
  next=take;dropReader=dropImage=noOp;width=w;height=h;row=rs;step=onePixel;plane=getPixels;
- runTest(1);runTest(0);puts("PASS: simulated EOS replay and hold-last-frame");
+ runTest(1);runTest(0);puts("PASS: simulated EOS replay and hold-last-frame");return 0;
 }
+
+#ifndef START_TEST
+int main(void){return oldLoop();}
+#endif
