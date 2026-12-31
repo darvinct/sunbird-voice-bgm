@@ -1,0 +1,86 @@
+// @description Virtual Camera • MP4 lokal untuk kamera NDK Android 11+ (eksperimen)
+// @author Virtual Camera
+// @version 0.1.0
+// @platform android-arm64
+// @permissions native file-picker
+const sha="5850d64b8e954ae470aa39acd61f5c21300e97c1967a337c3ada5df430e1bd51";
+let handle, pending, loading=false, selected="";
+const notify=s=>phoenix.ui.toast(String(s));
+const call=arg=>phoenix.native.call(handle,"vcam",arg);
+const hex=Array.from({length:256},(_,n)=>n.toString(16).padStart(2,"0"));
+async function init(){
+  if(handle!==undefined)return;
+  if(!phoenix.native)throw Error("Izin Native belum tersedia. Cek izin plugin Sunbird.");
+  if(!pending){
+    const url=cfg.url.trim();
+    if(!url.startsWith("https://"))throw Error("Isi link HTTPS libvcam-v01.so dahulu.");
+    pending=phoenix.native.load(url,sha).then(id=>{
+      handle=id;
+      call("E0");call(cfg.loop?"L1":"L0");call(cfg.mirror?"M1":"M0");call(cfg.fit==="fill"?"F1":"F0");
+    }).finally(()=>{pending=undefined;});
+  }
+  await pending;
+}
+const button=fn=>()=>{Promise.resolve().then(fn).catch(e=>notify(e.message||e));};
+const apply=cmd=>{const msg=call(cmd);if(msg!=="ok")throw Error(msg);};
+async function selectVideo(){
+  if(loading)return;
+  loading=true;
+  let replacing=false;
+  try{
+    await init();
+    if(!phoenix.pickFile)throw Error("Pemilih file tidak tersedia.");
+    const file=await phoenix.pickFile();
+    if(!file)return;
+    const data=file.data;
+    if(!/\.mp4$/i.test(file.filename)||!data||!data.length||data.length>16777216)
+      throw Error("Pilih MP4 lokal maksimal 16 MiB.");
+    replacing=true;selected="";
+    apply("B");notify("Menyiapkan video…");
+    for(let i=0;i<data.length;i+=16384){
+      const end=Math.min(data.length,i+16384);
+      let chunk="D";
+      for(let j=i;j<end;j++)chunk+=hex[data[j]];
+      apply(chunk);
+      if(i%131072===0)await phoenix.sleep(1);
+    }
+    apply("P");
+    for(let i=0;i<100;i++){
+      await phoenix.sleep(100);
+      const state=call("R");
+      if(state==="ready"){
+        selected=file.filename;
+        notify(cfg.use?"Video siap. Cek kamera dengan lensa tertutup.":"Video siap. Aktifkan Virtual Camera sebelum masuk VC.");
+        return;
+      }
+      if(state!=="loading")throw Error(state);
+    }
+    throw Error("Decoder tidak merespons. Coba video H.264 720p.");
+  }catch(e){
+    if(replacing)call("X");
+    throw e;
+  }finally{loading=false;}
+}
+const cfg=phoenix.settings.define({
+  warning:{type:"notice",variant:"danger",title:"Kamera asli bisa terlihat",description:"Uji di VC privat dengan lensa tertutup. Matikan kamera sebelum menonaktifkan plugin."},
+  file:{type:"button",title:"Pilih video MP4",description:"Maks. 16 MiB • H.264 720p disarankan • tanpa audio",onPress:button(selectVideo)},
+  use:{type:"switch",title:"Aktifkan Virtual Camera",default:false,onChange(on){
+    if(on&&(!selected||loading||handle===undefined)){cfg.use=false;notify("Pilih video dan tunggu sampai siap.");return;}
+    if(handle!==undefined)call(on?"E1":"E0");
+    notify(on?"Nyalakan kamera dengan lensa tertutup, lalu cek status.":"Kamera fisik kembali digunakan.");
+  }},
+  state:{type:"button",title:"Cek status kamera",onPress:button(async()=>{
+    if(loading)return notify("Video sedang diproses.");
+    if(handle===undefined)return notify("Pilih MP4 dulu.");
+    notify(call("?")+(selected?" • "+selected:""));
+  })},
+  loop:{type:"switch",title:"Loop video",default:true,onChange(v){if(handle!==undefined)call(v?"L1":"L0");}},
+  mirror:{type:"switch",title:"Mirror video",default:false,onChange(v){if(handle!==undefined)call(v?"M1":"M0");}},
+  fit:{type:"select",title:"Ukuran video",default:"fit",options:[{value:"fit",label:"Fit • tampil utuh"},{value:"fill",label:"Fill • penuhi layar"}],onChange(v){if(handle!==undefined)call(v==="fill"?"F1":"F0");}},
+  clear:{type:"button",title:"Lepas video dari memori",onPress:button(async()=>{
+    if(loading||cfg.use)return notify("Tunggu proses selesai, matikan kamera dan Virtual Camera dulu.");
+    if(handle!==undefined)call("X");selected="";notify("Video dilepas.");
+  })},
+  url:{type:"text",title:"Link HTTPS libvcam-v01.so",default:"https://raw.githubusercontent.com/darvinct/sunbird-voice-bgm/main/virtual-camera/libvcam-v01.so"}
+});
+if(cfg.use)cfg.use=false;

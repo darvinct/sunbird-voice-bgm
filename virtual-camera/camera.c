@@ -1,0 +1,338 @@
+// Android arm64, API 30+. Sunbird native ABI v1.
+#include <stdint.h>
+#include <stddef.h>
+#include <string.h>
+typedef unsigned char U;
+typedef size_t Z;
+typedef void *P;
+typedef long I;
+typedef struct{unsigned version; Z ctx;void(*log)(Z,unsigned,const U*,Z);int(*hook)(Z,P,P,P*);} Api;
+typedef void (*Reply)(P,const U*,Z);
+extern P dlopen(const char*,int),dlsym(P,const char*);
+extern int memfd_create(const char*,unsigned),close(int),usleep(unsigned),pthread_join(unsigned long,P*);
+extern int pthread_create(unsigned long*,P,P(*)(P),P);
+extern I write(int,const void*,Z);
+extern P malloc(Z);
+extern void free(P);
+extern int strncmp(const char*,const char*,Z);
+struct Stamp{I s,n;};
+extern int clock_gettime(int,struct Stamp*);
+static I now(void){struct Stamp t={0};clock_gettime(1,&t);return t.s*1000000+t.n/1000;}
+#define EXPORT __attribute__((visibility("default")))
+#define MAXBYTES (16*1024*1024)
+#define PIX (1920*1080)
+static _Atomic int enabled,loop=1,mirror,fill,stop,status,ready,guard;
+static _Atomic I seen,replaced;
+static _Atomic int generation;
+static int lock(void){return !__c11_atomic_exchange(&guard,1,5);}
+static void enter(void){while(!lock())usleep(100);}
+static void leave(void){guard=0;}
+static U frames[2][PIX*3/2];
+static int current,sw,sh;
+typedef struct {int offset,size;I pts;unsigned flags;} Info;
+static P (*exNew)(void),(*trackFormat)(P,Z),(*decoder)(const char*);
+static int (*exDelete)(P),(*setFd)(P,int,I,I),(*selectTrack)(P,Z);
+static Z (*tracks)(P);
+static I (*readSample)(P,U*,Z),(*sampleTime)(P),(*input)(P,I),(*output)(P,Info*,I);
+static _Bool (*advance)(P),(*getString)(P,const char*,const char**),(*getInt)(P,const char*,int*);
+static int (*fmtDelete)(P),(*configure)(P,P,P,P,unsigned),(*begin)(P),(*end)(P),(*destroy)(P);
+static U *(*buffer)(P,Z,Z*);
+static int (*queue)(P,Z,I,Z,uint64_t,unsigned),(*release)(P,Z,_Bool);
+static int (*readerNew)(int,int,int,int,P*),(*getWin)(P,P*),(*capture)(P,P*);
+static void (*dropReader)(P),(*dropImage)(P);
+typedef int (*Acquire)(P,P*);
+typedef int (*Async)(P,P*,int*);
+static Acquire latest,next;
+static Async latestAsync,nextAsync;
+static int (*width)(P,int*),(*height)(P,int*),(*format)(P,int*),(*row)(P,int,int*),(*step)(P,int,int*),(*plane)(P,int,U**,int*);
+static int fd=-1,bytes,running;
+static unsigned long worker;
+static int valid(int w,int h){return w>0&&h>0&&w<=1920&&h<=1920&&w*h<=PIX&&!(w%2||h%2);}
+// Copy the decoder surface into packed I420. Never read physical camera pixels.
+static int unpack(P image){
+ int w=0,h=0;
+ if(width(image,&w)||height(image,&h)||!valid(w,h))return 0;
+ int slot=1-current;
+ U *dst=frames[slot];
+ for(int k=0;k<3;k++){
+  int a=k?w/2:w,b=k?h/2:h,rs=0,ps=0,n=0;U *src=0;
+  if(row(image,k,&rs)||step(image,k,&ps)||plane(image,k,&src,&n)||!src||rs<=0||ps<=0||
+     (I)(b-1)*rs+(I)(a-1)*ps>=n)return 0;
+  for(int y=0;y<b;y++){
+   if(ps==1)memcpy(dst,src+(I)y*rs,a);
+   else for(int x=0;x<a;x++)dst[x]=src[(I)y*rs+(I)x*ps];
+   dst+=a;
+  }
+ }
+ enter();current=slot;sw=w;sh=h;ready=1;leave();return 1;
+}
+static void scale(U *dst,int rs,int ps,int w,int h,const U *src,int a,int b,int chroma,int flip,int crop){
+ double sx=(double)a/w,sy=(double)b/h;
+ double d=(sx>sy)==crop?sy:sx;
+ int map[1920];
+ for(int x=0;x<w;x++){
+  double u=(x+.5-w*.5)*d+a*.5;
+  map[x]=u<0||u>=a?-1:flip?a-1-(int)u:(int)u;
+ }
+ U black=chroma?128:16;
+ for(int y=0;y<h;y++){
+  double v=(y+.5-h*.5)*d+b*.5;
+  const U *line=src&&v>=0&&v<b?src+(int)v*a:0;
+  for(int x=0;x<w;x++)dst[(I)y*rs+x*ps]=line&&map[x]>=0?line[map[x]]:black;
+ }
+}
+// Match only a reader whose surface was submitted as an NDK camera output.
+typedef struct {P reader,window;int camera;} Route;
+static Route routes[32];
+static unsigned routeIndex;
+static int windowHook(P reader,P *out){
+ int rc=getWin(reader,out);
+ if(!rc&&out&&*out){
+  enter();
+  for(int i=0;i<32;i++)if(routes[i].reader==reader&&routes[i].window==*out){leave();return rc;}
+  routes[routeIndex++%32]=(Route){reader,*out,0};leave();
+ }
+ return rc;
+}
+static int cameraHook(P win,P *out){
+ int rc=capture(win,out);
+ if(!rc){enter();for(int i=0;i<32;i++)if(routes[i].window==win)routes[i].camera=1;leave();}
+ return rc;
+}
+static void readerGone(P r){
+ enter();for(int i=0;i<32;i++)if(routes[i].reader==r)routes[i]=(Route){0};leave();dropReader(r);
+}
+typedef struct {P image;U *data[3];int size[3],made,flip,crop;} Frame;
+static Frame slots[16];
+static int allocated;
+#define BUDGET (48*1024*1024)
+static _Atomic int problem;
+static void mark(P reader,P image){
+ if(!enabled||!image)return;
+ enter();int camera=0;
+ for(int i=0;i<32;i++)if(routes[i].reader==reader&&routes[i].camera)camera=1;
+ if(camera){
+  I t=now();
+  if(t-seen>1200000){generation++;}
+  seen=t;
+  for(int i=0;i<16;i++){
+   if(slots[i].image==image){leave();return;}
+   if(!slots[i].image){slots[i]=(Frame){.image=image,.flip=mirror,.crop=fill};leave();return;}
+  }
+  problem=1;
+ }
+ leave();
+}
+#define ACQ(name,fn) static int name(P r,P *out){int rc=fn(r,out);if(!rc&&out)mark(r,*out);return rc;}
+#define ACQA(name,fn) static int name(P r,P *out,int*f){int rc=fn(r,out,f);if(!rc&&out)mark(r,*out);return rc;}
+ACQ(onLatest,latest) ACQ(onNext,next)
+ACQA(onLatestAsync,latestAsync) ACQA(onNextAsync,nextAsync)
+static void forget(P img){
+ enter();for(int i=0;i<16;i++)if(slots[i].image==img){
+  for(int k=0;k<3;k++){allocated-=slots[i].size[k];free(slots[i].data[k]);}
+  slots[i]=(Frame){0};
+ }leave();
+}
+static void gone(P img){forget(img);dropImage(img);}
+static void (*dropAsync)(P,int);
+static void goneAsync(P img,int fence){forget(img);dropAsync(img,fence);}
+static int build(Frame*f){
+ int w=0,h=0,fmt=0;
+ if(format(f->image,&fmt)||fmt!=35||width(f->image,&w)||height(f->image,&h)||!valid(w,h))return 0;
+ for(int k=0;k<3;k++){
+  int rs=0,ps=0,a=k?w/2:w,b=k?h/2:h;
+  if(row(f->image,k,&rs)||step(f->image,k,&ps)||rs<=0||rs>16384||ps<=0||ps>4||rs<(a-1)*ps+1)return 0;
+  int n=(b-1)*rs+(a-1)*ps+1;
+  if(n>PIX*3||allocated>BUDGET-n)return 0;
+  U *p=malloc(n);if(!p)return 0;
+  f->data[k]=p;f->size[k]=n;allocated+=n;
+  memset(p,k?128:16,n);
+  if(ready){
+   int off=k?sw*sh+(k-1)*sw*sh/4:0;
+   scale(p,rs,ps,a,b,frames[current]+off,k?sw/2:sw,k?sh/2:sh,k,f->flip,f->crop);
+  }
+ }
+ if(ready)replaced=now();
+ return 1;
+}
+static int dataHook(P img,int k,U**p,int*n){
+ if(!p||!n||k<0||k>2)return plane(img,k,p,n);
+ enter();
+ for(int i=0;i<16;i++)if(slots[i].image==img){
+  Frame*f=slots+i;
+  if(!f->made)f->made=build(f)?1:-1;
+  if(f->made<0){problem=2;*p=0;*n=0;leave();return -10004;}
+  *p=f->data[k];*n=f->size[k];leave();return 0;
+ }
+ leave();return plane(img,k,p,n);
+}
+// Decode only the first video track. MediaCodec owns a separate YUV reader.
+static int session(void){
+ P ex=exNew(),fmt=0,codec=0,reader=0,win=0;
+ int w=0,h=0,live=0,err=2;
+ const char*mime=0;
+ if(!ex||setFd(ex,fd,0,bytes))goto done;
+ Z count=tracks(ex);
+ for(Z i=0;i<count;i++){
+  fmt=trackFormat(ex,i);if(!fmt)continue;
+  if(getString(fmt,"mime",&mime)&&mime&&!strncmp(mime,"video/",6)){
+   if(selectTrack(ex,i))goto done;
+   break;
+  }
+  fmtDelete(fmt);fmt=0;
+ }
+ if(!fmt)goto done;
+ err=3;
+ if(!getInt(fmt,"width",&w)||!getInt(fmt,"height",&h)||!valid(w,h))goto done;
+ err=4;
+ codec=decoder(mime);
+ if(!codec||readerNew(w,h,35,4,&reader)||getWin(reader,&win)||
+    configure(codec,fmt,win,0,0)||begin(codec))goto done;
+ live=1;
+ int eos=0,doneVideo=0,gen=generation;
+ I start=0,first=-1,progress=now(),idle=0;
+ err=5;
+ while(!stop){
+  I t=now();
+  if(ready&&(!enabled||!seen||t-seen>1200000||doneVideo)){
+   if(!idle)idle=t;
+   if(doneVideo&&loop&&enabled&&t-seen<=1200000){err=0;break;}
+   if(!doneVideo||generation==gen||!enabled||!seen||t-seen>1200000){usleep(20000);continue;}
+  }
+  if(idle||generation!=gen){
+   if(generation!=gen&&(doneVideo||(first>=0&&start))){err=0;break;}
+   gen=generation;idle=0;progress=now();
+  }
+  if(!eos){
+   I idx=input(codec,1000);
+   if(idx>=0){
+    Z cap=0;U*p=buffer(codec,idx,&cap);if(!p)break;
+    I size=readSample(ex,p,cap),pts=sampleTime(ex);
+    if(size<0||pts<0){eos=1;size=0;pts=0;}
+    if((Z)size>cap||queue(codec,idx,0,size,pts,eos?4:0))break;
+    if(!eos)advance(ex);
+   }else if(idx!= -1)break;
+  }
+  Info info={0};I ix=output(codec,&info,4000);
+  if(ix<0){
+   if(ix< -3||now()-progress>4000000)break;
+   continue;
+  }
+  if(info.size>0||!(info.flags&6)){
+   if(first<0)first=info.pts;
+   if(!start&&enabled&&seen&&now()-seen<1200000){start=now();gen=generation;}
+   I target=start+(info.pts-first);
+   if(start&&target-now()>5000000){release(codec,ix,0);break;}
+   while(!stop&&start&&now()<target&&enabled&&now()-seen<1200000)usleep(1500);
+   if(release(codec,ix,1))break;
+   P image=0;
+   for(int attempt=0;attempt<150&&!stop;attempt++){
+    if(!next(reader,&image)&&image)break;
+    usleep(2000);
+   }
+   if(!image)break;
+   int ok=unpack(image);dropImage(image);if(!ok)break;
+   status=1;progress=now();
+  }else if(release(codec,ix,0))break;
+  if(info.flags&4){
+   if(first<0)break;
+   if(loop){err=0;break;}
+   doneVideo=1;status=6;
+  }
+ }
+done:
+ if(live)end(codec);
+ if(codec)destroy(codec);
+ if(reader)dropReader(reader);
+ if(fmt)fmtDelete(fmt);
+ if(ex)exDelete(ex);
+ return err;
+}
+static void *decode(P unused){
+ (void)unused;
+ while(!stop){int e=session();if(e){status=e;break;}usleep(10000);}
+ return 0;
+}
+static void reset(void){
+ stop=1;
+ if(running){pthread_join(worker,0);running=0;}
+ if(fd>=0)close(fd);
+ fd=-1;bytes=0;enter();ready=0;status=0;problem=0;replaced=0;leave();
+}
+static int hex(U b){return b>='0'&&b<='9'?b-48:b>='a'&&b<='f'?b-87:-1;}
+static const char *command(const U*p,Z len){
+ if(!len)return "Perintah kosong";
+ switch(*p){
+ case 'E':enabled=len==2&&p[1]=='1';if(!enabled){seen=replaced=0;problem=0;}break;
+ case 'M':mirror=len==2&&p[1]=='1';break;
+ case 'L':loop=len==2&&p[1]=='1';break;
+ case 'F':fill=len==2&&p[1]=='1';break;
+ case 'X':reset();break;
+ case 'B':reset();fd=memfd_create("vcam",1);if(fd<0)return "Memori video tidak tersedia";break;
+ case 'D':{
+  if(fd<0||running||len>32769||(len-1)%2||bytes+(len-1)/2>MAXBYTES)return "Blok video tidak valid";
+  U temp[16384];int n=0;
+  for(Z i=1;i<len;i+=2){int a=hex(p[i]),b=hex(p[i+1]);if(a<0||b<0)return "Data rusak";temp[n++]=a*16+b;}
+  if(write(fd,temp,n)!=n)return "Gagal menyalin video";
+  bytes+=n;break;
+ }
+ case 'P':
+  if(fd<0||!bytes||running)return "Pilih MP4 dulu";
+  stop=0;
+  if(pthread_create(&worker,0,decode,0))return "Decoder gagal dimulai";
+  running=1;break;
+ case 'R':case '?':
+  switch(status){
+   case 0:return running?"loading":"Pilih video dulu";
+   case 2:return "MP4 tidak terbaca atau tanpa video";
+   case 3:return "Gunakan video maksimal 1080p, ukuran genap";
+   case 4:return "Decoder Android tidak cocok. Coba MP4 H.264 720p.";
+   case 5:return "Gagal membaca frame YUV. Coba H.264 720p.";
+  }
+  if(*p=='R')return "ready";
+  if(!enabled)return "Video siap. Virtual Camera nonaktif.";
+  if(!seen||now()-seen>1200000)return "Kamera NDK belum terdeteksi. Kamera asli mungkin tampil!";
+  if(problem)return "Format kamera tidak cocok. Matikan kamera.";
+  if(!replaced||now()-replaced>1200000)return "Frame belum diganti. Tutup lensa kamera!";
+  return status==6?"Video selesai. Frame terakhir ditahan.":"Frame video diganti lokal. Cek tampilan di VC.";
+ }
+ return "ok";
+}
+EXPORT void vcam(const U*p,Z n,Reply reply,P slot){
+ const char *msg=command(p,n);reply(slot,(const U*)msg,strlen(msg));
+}
+EXPORT void sunbird_native_unload(void){
+ enabled=0;reset();seen=0;enter();memset(routes,0,sizeof routes);leave();
+ // Outstanding frame buffers can still be owned by camera consumers.
+}
+EXPORT int sunbird_native_init(const Api*a){
+ if(!a||a->version!=1)return 1;
+ P m=dlopen("libmediandk.so",2),c=dlopen("libcamera2ndk.so",2);
+ if(!m||!c)return 2;
+ #define GET(v,n) if(!(v=dlsym(m,#n)))return 3
+ GET(exNew,AMediaExtractor_new);GET(exDelete,AMediaExtractor_delete);
+ GET(setFd,AMediaExtractor_setDataSourceFd);GET(tracks,AMediaExtractor_getTrackCount);
+ GET(trackFormat,AMediaExtractor_getTrackFormat);GET(selectTrack,AMediaExtractor_selectTrack);
+ GET(readSample,AMediaExtractor_readSampleData);GET(sampleTime,AMediaExtractor_getSampleTime);
+ GET(advance,AMediaExtractor_advance);GET(getString,AMediaFormat_getString);
+ GET(getInt,AMediaFormat_getInt32);GET(fmtDelete,AMediaFormat_delete);
+ GET(decoder,AMediaCodec_createDecoderByType);GET(configure,AMediaCodec_configure);
+ GET(begin,AMediaCodec_start);GET(end,AMediaCodec_stop);GET(destroy,AMediaCodec_delete);
+ GET(input,AMediaCodec_dequeueInputBuffer);GET(output,AMediaCodec_dequeueOutputBuffer);
+ GET(buffer,AMediaCodec_getInputBuffer);GET(queue,AMediaCodec_queueInputBuffer);
+ GET(release,AMediaCodec_releaseOutputBuffer);GET(readerNew,AImageReader_new);
+ GET(width,AImage_getWidth);GET(height,AImage_getHeight);GET(format,AImage_getFormat);
+ GET(row,AImage_getPlaneRowStride);GET(step,AImage_getPlanePixelStride);
+ #define HOOK(lib,sym,fn,orig) do{P addr=dlsym(lib,#sym);if(!addr||a->hook(a->ctx,addr,fn,(P*)&orig))return 4;}while(0)
+ HOOK(m,AImageReader_getWindow,windowHook,getWin);
+ HOOK(m,AImageReader_delete,readerGone,dropReader);
+ HOOK(c,ACaptureSessionOutput_create,cameraHook,capture);
+ HOOK(m,AImage_delete,gone,dropImage);
+ HOOK(m,AImage_deleteAsync,goneAsync,dropAsync);
+ HOOK(m,AImage_getPlaneData,dataHook,plane);
+ HOOK(m,AImageReader_acquireLatestImage,onLatest,latest);
+ HOOK(m,AImageReader_acquireNextImage,onNext,next);
+ HOOK(m,AImageReader_acquireLatestImageAsync,onLatestAsync,latestAsync);
+ HOOK(m,AImageReader_acquireNextImageAsync,onNextAsync,nextAsync);
+ return 0;
+}
