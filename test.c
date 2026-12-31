@@ -15,6 +15,16 @@ int main(int argc,char**argv){
  short buf[480]={0};void*s=&buf;
  send("P");assert(!playing);
  mix(s,buf,480);send("P");assert(playing);
+ short local[480]={0};
+ pcm[0]=16000;buf[0]=10000;mix(s,buf,1);render(0,0,local,1);
+ assert(local[0]==4000&&buf[0]==12400);
+ send("M0");cursor=0;buf[0]=10000;mix(s,buf,1);render(0,0,local,1);
+ assert(!local[0]&&buf[0]==12400);
+ send("M1");send("G-");send("V(");cursor=0;buf[0]=10000;
+ mix(s,buf,1);render(0,0,local,1);assert(local[0]==1600&&buf[0]==10000);
+ send("V7");mix(s,buf,480);send("H");render(0,0,local,480);
+ for(int i=0;i<480;i++)assert(!local[i]);
+ send("P");mix(s,buf,480);send("S");assert(put==take);send("P");
  int changed=0;
  for(int i=0;i<25;i++){memset(buf,0,sizeof buf);mix(s,buf,480);for(int j=0;j<480;j++)changed+=buf[j]!=0;}
  assert(changed>2000);send("H");double pos=cursor;mix(s,buf,480);assert(cursor==pos);

@@ -34,18 +34,80 @@ static int used,offset,total,hz,playing,volume=15,repeat;
 static double cursor;
 static void *stream;
 static long last;
+// Local output uses only decoded music, before applying the VC gain.
+// Queue is protected by the existing nonblocking audio lock.
+#define CAP 8192
+static short queue[CAP];
+static unsigned put,take;
+static int phase,listen=1,localGain=25;
+static void *aa,*speaker;
+static int (*closeStream)(void*);
+static Get stateOf;
+static void flushMusic(void){put=take=0;phase=0;}
+static void enqueue(float sample,int r){
+ phase+=48000;
+ while(phase>=r){
+  phase-=r;
+  if(put-take>=CAP)take=put-2400;
+  queue[put++%CAP]=(short)sample;
+ }
+}
+static int render(void*s,void*u,void*b,int n){
+ if(n<=0)return 0;
+ short *dst=b;
+ memset(dst,0,(Z)n*sizeof(short));
+ if(!active||!lock())return 0;
+ if(listen&&now()-last<650){
+  for(int i=0;i<n&&take!=put;i++)dst[i]=(int)queue[take++%CAP]*localGain/100;
+ }
+ unlock();return 0;
+}
+// Called on the plugin control thread, never from either audio callback.
+static void closeOutput(void){
+ if(speaker){closeStream(speaker);speaker=0;}
+}
+static int openOutput(void){
+ if(speaker&&stateOf(speaker)!=13)return 1;
+ closeOutput();
+ if(!aa)return 0;
+ int (*create)(void**)=dlsym(aa,"AAudio_createStreamBuilder");
+ int (*destroy)(void*)=dlsym(aa,"AAudioStreamBuilder_delete");
+ int (*open)(void*,void**)=dlsym(aa,"AAudioStreamBuilder_openStream");
+ int (*start)(void*)=dlsym(aa,"AAudioStream_requestStart");
+ closeStream=dlsym(aa,"AAudioStream_close");
+ stateOf=dlsym(aa,"AAudioStream_getState");
+ void (*callback)(void*,Callback,void*)=dlsym(aa,"AAudioStreamBuilder_setDataCallback");
+ #define SETTER(prop) void (*set##prop)(void*,int)=dlsym(aa,"AAudioStreamBuilder_set" #prop)
+ SETTER(SampleRate);SETTER(ChannelCount);SETTER(Format);SETTER(Usage);
+ if(!create||!destroy||!open||!start||!closeStream||!stateOf||!callback||
+    !setSampleRate||!setChannelCount||!setFormat||!setUsage)return 0;
+ void *builder=0,*out=0;
+ if(create(&builder)!=0)return 0;
+ setSampleRate(builder,48000);setChannelCount(builder,1);setFormat(builder,1);
+ setUsage(builder,2); // VOICE_COMMUNICATION, follow call routing
+ callback(builder,render,0);
+ int result=open(builder,&out);destroy(builder);
+ if(result||!out)return 0;
+ speaker=out;
+ if(rate(out)!=48000||channels(out)!=1||format(out)!=1||start(out)!=0){
+  closeOutput();return 0;
+ }
+ return 1;
+}
+
 static void mix(void *s,void *out,int n){
  if(!active||!out||n<=0||n>32768||direction(s)!=1||preset(s)!=7)return;
  int r=rate(s),ch=channels(s),fmt=format(s);
  if(r<8000||r>192000||ch<1||ch>2||(fmt!=1&&fmt!=2)||!lock())return;
  long t=now();
  if(!active){unlock();return;}
- if(stream!=s||t-last>650){stream=s;playing=0;}
+ if(stream!=s||t-last>650){stream=s;playing=0;flushMusic();}
  last=t;
  for(int i=0;playing&&i<n;i++){
   if(cursor>=total){cursor=0;if(!repeat){playing=0;break;}}
   int j=(int)cursor;
   float x=pcm[j]+(pcm[j+1<total?j+1:j]-pcm[j])*(cursor-j);
+  if(listen)enqueue(x,r);
   x*=volume*0.01f;
   for(int c=0;c<ch;c++){
    int k=i*ch+c;
@@ -68,7 +130,7 @@ static int reading(void*s,void*b,int n,int64_t timeout){
 WRAP(0) WRAP(1) WRAP(2) WRAP(3) WRAP(4) WRAP(5) WRAP(6) WRAP(7)
 static Callback wrappers[]={cb0,cb1,cb2,cb3,cb4,cb5,cb6,cb7};
 static void setting(void*builder,Callback f,void*u){
- if(f)for(int i=0;i<8;i++){
+ if(f&&f!=render)for(int i=0;i<8;i++){
   Callback empty=0;
   if(targets[i]==f||__c11_atomic_compare_exchange_strong(&targets[i],&empty,f,5,5)){
    f=wrappers[i];break;
@@ -86,11 +148,11 @@ EXPORT int sunbird_native_init(const Api*a){
  void *rd=dlsym(h,"AAudioStream_read"),*cb=dlsym(h,"AAudioStreamBuilder_setDataCallback");
  int ok=rd&&!a->hook(a->ctx,rd,reading,(void**)&read0);
  if(cb&&!a->hook(a->ctx,cb,setting,(void**)&set0))ok=1;
- active=ok;return ok?0:4;
+ aa=h;active=ok;return ok?0:4;
 }
 EXPORT void sunbird_native_unload(void){
- active=0;while(!lock()){}
- playing=total=used=offset=hz=0;cursor=last=0;stream=0;unlock();
+ active=0;closeOutput();while(!lock()){}
+ flushMusic();playing=total=used=offset=hz=0;cursor=last=0;stream=0;unlock();
 }
 static const char* decode(void){
  for(int i=0;i<64&&offset<used;i++){
@@ -112,7 +174,10 @@ static const char* command(const Byte*p,Z len){
  if(!len)return "Data kosong";
  int live=stream&&now()-last<650;
  switch(p[0]){
- case 'B':playing=total=used=offset=hz=0;cursor=0;mp3dec_init(&dec);break;
+ case 'M':listen=len==2&&p[1]=='1';flushMusic();break;
+ case 'G':if(len==2&&p[1]>=35&&p[1]<=115)localGain=p[1]-35;break;
+ case 'T':if(!live){playing=0;flushMusic();}return playing||(listen&&take!=put)?"on":"off";
+ case 'B':flushMusic();playing=total=used=offset=hz=0;cursor=0;mp3dec_init(&dec);break;
  case 'D':
   if((len-1)%2||(len-1)/2>MAX-used)return "File terlalu besar";
   for(Z i=1;i<len;i+=2){int a=hex(p[i]),b=hex(p[i+1]);if(a<0||b<0)return "Data salah";raw[used++]=a*16+b;}break;
@@ -121,14 +186,27 @@ static const char* command(const Byte*p,Z len){
  case 'L':repeat=len==2&&p[1]=='1';break;
  case 'P':if(!live)return "Input AAudio belum terdeteksi. Coba masuk ulang VC.";
   if(!total||offset<used)return "Pilih MP3 dulu";
+  if(!playing)flushMusic();
   playing=1;return "BGM berjalan";
- case 'H':playing=0;return "Dijeda";
- case 'S':playing=0;cursor=0;return "Berhenti";
+ case 'H':flushMusic();playing=0;return "Dijeda";
+ case 'S':flushMusic();playing=0;cursor=0;return "Berhenti";
  case '?':return !live?"Input AAudio komunikasi tidak terdeteksi":playing?"Mic + BGM sedang dicampur":"Input terdeteksi, BGM diam";
  }
  return "ok";
 }
 EXPORT void bgm(const Byte*p,Z len,Reply reply,void*slot){
  while(!lock()){}
- const char*msg=command(p,len);unlock();reply(slot,(const Byte*)msg,strlen(msg));
+ const char*msg=command(p,len);
+ int want=listen&&(playing||take!=put);
+ int manage=len&&(p[0]=='P'||p[0]=='M'||p[0]=='B'||p[0]=='S'||p[0]=='H'||p[0]=='T');
+ unlock();
+ if(manage){
+  if(!want)closeOutput();
+  else if(p[0]=='P'||p[0]=='M'){
+   if(!openOutput())msg="BGM VC aktif, output HP gagal. Coba nyalakan ulang Dengar BGM.";
+  }else if(p[0]=='T'&&speaker&&stateOf(speaker)==13){
+   closeOutput();msg="disconnected";
+  }
+ }
+ reply(slot,(const Byte*)msg,strlen(msg));
 }
