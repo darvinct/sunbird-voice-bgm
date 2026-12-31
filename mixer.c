@@ -8,7 +8,9 @@
 typedef size_t Z;
 typedef unsigned char Byte;
 typedef struct {unsigned version; Z ctx; void (*log)(Z,unsigned,const Byte*,Z);
- int (*hook)(Z,void*,void*,void**);} Api;
+ int (*hook)(Z,void*,void*,void**);
+ int (*unhook)(Z,void*);
+ int (*query)(Z,const Byte*,Z,void(*)(void*,const Byte*,Z),void*);} Api;
 typedef void (*Reply)(void*,const Byte*,Z);
 typedef int (*Callback)(void*,void*,void*,int);
 typedef int (*Get)(void*);
@@ -37,7 +39,87 @@ static long last;
 #define FRESH_MS 650
 #define GRACE_MS 3000
 static _Atomic long otherInput,badFormat;
-static int pausedByInput;
+static int pausedByInput,canContinue;
+// Uncompressed audio stays in memory. Store only the MP3 the user chose.
+// All file operations are on the plugin control thread, never the audio callback.
+extern int open(const char*,int,...),close(int),fsync(int),unlink(const char*),mkdir(const char*,unsigned),rename(const char*,const char*);
+extern long read(int,void*,Z),write(int,const void*,Z);
+static char folder[4096];
+static Z prefix;
+static void setHome(void *slot,const Byte*data,Z n){
+ (void)slot;
+ const char tail[]="/voice-bgm-tracks";
+ prefix=0;
+ if(!data||!n||data[0]!='/'||n+sizeof tail+30>=sizeof folder)return;
+ memcpy(folder,data,n);memcpy(folder+n,tail,sizeof tail);
+ prefix=n+sizeof tail-1;
+}
+static int keyPath(char *path,const Byte*key,Z n){
+ if(!prefix||n!=16)return 0;
+ for(Z i=0;i<n;i++)if(!((key[i]>='0'&&key[i]<='9')||(key[i]>='a'&&key[i]<='f')))return 0;
+ memcpy(path,folder,prefix);path[prefix]='/';memcpy(path+prefix+1,key,16);
+ memcpy(path+prefix+17,".mp3",5);return 1;
+}
+static void trackKey(char key[17],const Byte*data,int n){
+ static const char symbols[]="0123456789abcdef";
+ uint64_t v=14695981039346656037ULL;
+ for(int i=0;i<n;i++)v=(v^data[i])*1099511628211ULL;
+ for(int i=15;i>=0;i--){key[i]=symbols[v&15];v>>=4;}
+ key[16]=0;
+}
+static int equalFile(int fd){
+ Byte part[8192];int pos=0;
+ while(pos<used){
+  long n=read(fd,part,sizeof part);
+  if(n<=0||n>used-pos||memcmp(part,raw+pos,n))return 0;
+  pos+=n;
+ }
+ return read(fd,part,1)==0;
+}
+static const char* saveTrack(char key[17]){
+ if(!prefix||!used||!total||offset!=used)return "Penyimpanan belum siap";
+ char path[4096],tmp[4096];
+ trackKey(key,raw,used);keyPath(path,(const Byte*)key,16);
+ mkdir(folder,0700);
+ int old=open(path,0);
+ if(old>=0){
+  int same=equalFile(old);close(old);
+  return same?key:"Salinan berbeda atau rusak";
+ }
+ memcpy(tmp,path,prefix+21);memcpy(tmp+prefix+21,".part",6);
+ unlink(tmp);
+ int fd=open(tmp,1|64|128,0600); // O_WRONLY | O_CREAT | O_EXCL
+ if(fd<0)return "Gagal membuat salinan lokal";
+ int pos=0;
+ while(pos<used){
+  long count=write(fd,raw+pos,used-pos);
+  if(count<=0)break;
+  pos+=count;
+ }
+ int ok=pos==used&&fsync(fd)==0;
+ if(close(fd)||!ok||rename(tmp,path)){unlink(tmp);return "Gagal menyimpan. Cek ruang HP.";}
+ return key;
+}
+static const char* trackFile(const Byte*p,Z n){
+ char path[4096],key[17];
+ if(!keyPath(path,p+1,n-1))return "ID lagu tidak valid";
+ if(*p=='X')return unlink(path)==0?"ok":"Salinan tidak bisa dihapus";
+ if(playing||total||used)return "Mixer belum siap";
+ int fd=open(path,0);
+ if(fd<0)return "Salinan lokal hilang";
+ int pos=0;
+ while(pos<MAX){
+  long count=read(fd,raw+pos,MAX-pos);
+  if(count<=0)break;
+  pos+=count;
+ }
+ Byte extra;
+ int ok=pos>0&&read(fd,&extra,1)==0;
+ close(fd);trackKey(key,raw,pos);
+ if(!ok||memcmp(key,p+1,16))return "Salinan lokal rusak";
+ used=pos;return "ok";
+}
+
 static const char *inputStatus(long t){
  if(badFormat && t-badFormat<FRESH_MS)return "AAudio aktif, format mic belum didukung";
  if(otherInput && t-otherInput<FRESH_MS)return "AAudio aktif, preset mic bukan komunikasi";
@@ -114,6 +196,7 @@ static void mix(void *s,void *out,int n){
  long t=now();
  if(!active){unlock();return;}
  if(stream!=s||t-last>=GRACE_MS){
+  canContinue=0;
   if(playing)pausedByInput=1;
   stream=s;playing=0;flushMusic();
  }else if(t-last>=FRESH_MS)flushMusic();
@@ -123,7 +206,7 @@ static void mix(void *s,void *out,int n){
   int j=(int)cursor;
   float x=pcm[j]+(pcm[j+1<total?j+1:j]-pcm[j])*(cursor-j);
   if(listen)enqueue(x,r);
-  x*=volume*0.01f;
+  x=(x*volume)/100.0f;
   for(int c=0;c<ch;c++){
    int k=i*ch+c;
    if(fmt==1){int v=((short*)out)[k]+(int)x;
@@ -156,6 +239,8 @@ static void setting(void*builder,Callback f,void*u){
 #define EXPORT __attribute__((visibility("default")))
 EXPORT int sunbird_native_init(const Api*a){
  if(!a||a->version!=1)return 1;
+ prefix=0;
+ if(a->query)a->query(a->ctx,(const Byte*)"home",4,setHome,0);
  void*h=dlopen("libaaudio.so",2);if(!h)return 2;
  #define GET(v,name) if(!(v=dlsym(h,"AAudioStream_get" #name)))return 3
  GET(rate,SampleRate);GET(channels,ChannelCount);GET(direction,Direction);
@@ -167,6 +252,7 @@ EXPORT int sunbird_native_init(const Api*a){
 }
 EXPORT void sunbird_native_unload(void){
  active=0;closeOutput();while(!lock()){}
+ canContinue=0;
  flushMusic();playing=total=used=offset=hz=0;cursor=last=0;stream=0;otherInput=badFormat=pausedByInput=0;unlock();
 }
 static const char* decode(void){
@@ -198,7 +284,7 @@ static const char* command(const Byte*p,Z len){
   if(pausedByInput)return "paused";
   if(!live)flushMusic();
   return playing||(listen&&take!=put)?"on":"off";
- case 'B':flushMusic();playing=total=used=offset=hz=0;cursor=0;mp3dec_init(&dec);break;
+ case 'B':canContinue=playing&&live;flushMusic();playing=total=used=offset=hz=0;cursor=0;mp3dec_init(&dec);break;
  case 'D':
   if((len-1)%2||(len-1)/2>MAX-used)return "File terlalu besar";
   for(Z i=1;i<len;i+=2){int a=hex(p[i]),b=hex(p[i+1]);if(a<0||b<0)return "Data salah";raw[used++]=a*16+b;}break;
@@ -226,19 +312,28 @@ static const char* command(const Byte*p,Z len){
   volume=pct;break;
  }
  case 'L':repeat=len==2&&p[1]=='1';break;
+ case 'N':
+  if(!canContinue||!live){canContinue=0;return "Siap";}
+  // fall through
  case 'P':
+  canContinue=0;
   if(!total||offset<used)return "Pilih MP3 dulu";
   if(!live)return "waiting";
   pausedByInput=0;
   if(!playing)flushMusic();
   playing=1;return "BGM berjalan";
- case 'H':flushMusic();playing=0;return "Dijeda";
- case 'S':flushMusic();playing=0;cursor=0;return "Berhenti";
+ case 'H':canContinue=0;flushMusic();playing=0;return "Dijeda";
+ case 'S':canContinue=0;flushMusic();playing=0;cursor=0;return "Berhenti";
  case '?':return !live?inputStatus(t):pausedByInput?"Mic kembali. Tekan Putar / lanjut.":playing?"Mic + BGM sedang dicampur":"Input terdeteksi, BGM diam";
  }
  return "ok";
 }
 EXPORT void bgm(const Byte*p,Z len,Reply reply,void*slot){
+ if(len&&(p[0]=='K'||p[0]=='R'||p[0]=='X')){
+  char key[17];
+  const char *result=p[0]=='K'?saveTrack(key):trackFile(p,len);
+  reply(slot,(const Byte*)result,strlen(result));return;
+ }
  while(!lock()){}
  // Snapshot under the same lock as mixing. No allocation on the audio thread.
  if(len==1&&p[0]=='Q'){
@@ -254,11 +349,11 @@ EXPORT void bgm(const Byte*p,Z len,Reply reply,void*slot){
  }
  const char*msg=command(p,len);
  int want=listen&&(playing||take!=put);
- int manage=len&&(p[0]=='P'||p[0]=='M'||p[0]=='B'||p[0]=='S'||p[0]=='H'||p[0]=='T');
+ int manage=len&&(p[0]=='P'||p[0]=='N'||p[0]=='M'||p[0]=='B'||p[0]=='S'||p[0]=='H'||p[0]=='T');
  unlock();
  if(manage){
   if(!want)closeOutput();
-  else if(p[0]=='P'||p[0]=='M'){
+  else if(p[0]=='P'||p[0]=='N'||p[0]=='M'){
    if(!openOutput())msg="BGM VC aktif, output HP gagal. Coba nyalakan ulang Dengar BGM.";
   }else if(p[0]=='T'&&speaker&&stateOf(speaker)==13){
    closeOutput();msg="disconnected";

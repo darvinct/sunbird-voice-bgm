@@ -1,10 +1,10 @@
 // @description Voice BGM • MP3 lokal untuk input komunikasi AAudio (uji coba)
 // @author Voice BGM
-// @version 0.5.0
+// @version 0.6.0
 // @platform android-arm64
 // @permissions native file-picker hooks
 
-const digest = "d09280a0232e8d5a8ed798d78fd7ed7e21497d7193e3e2780e1525759c8573f0";
+const digest = "840d3aa7b3809cba5f546745d12418be7ddae5888b33372aee64f7b5db18ad26";
 let id, pending, loading=false, song="";
 const toast = text => phoenix.ui.toast(String(text));
 const call = arg => phoenix.native.call(id, "bgm", arg);
@@ -29,7 +29,7 @@ async function start(){
   if(id!==undefined)return;
   if(!phoenix.native)throw Error("Izinkan Native lalu aktifkan ulang plugin.");
   if(!pending){
-    const url=cfg.url.trim().replace(/\/libbgm(?:-v0[1234])?\.so$/, "/libbgm-v05.so");
+    const url=cfg.url.trim().replace(/\/libbgm(?:-v0[12345])?\.so$/, "/libbgm-v06.so");
     if(!url.startsWith("https://"))throw Error("Isi link HTTPS libbgm.so dulu.");
     pending=phoenix.native.load(url,digest).then(handle=>{
       id=handle;
@@ -39,9 +39,116 @@ async function start(){
   await pending;
 }
 const run=fn=>()=>{Promise.resolve().then(fn).catch(e=>toast(e.message||e));};
+// Keep only short metadata in Sunbird storage. Files are local to this install.
+const storeKey="voiceBgmPlaylist1";
+let tracks=[],lastKey="",loadedKey="",browsing=false,page=0,confirmKey="";
+const validKey=v=>typeof v==="string"&&/^[0-9a-f]{16}$/.test(v);
+try{
+  const list=phoenix.storage?.get(storeKey);
+  if(Array.isArray(list?.items)){
+    tracks=list.items.filter(t=>t&&validKey(t.id)&&typeof t.name==="string");
+    lastKey=tracks.find(t=>t.id===list.last)?.id||tracks[0]?.id||"";
+  }
+}catch(e){toast("Daftar lagu tidak bisa dibaca.");}
+function saveList(items,last){
+  phoenix.storage.set(storeKey,{items,last});
+  tracks=items;lastKey=last;
+}
+function remembered(){return tracks.find(t=>t.id===lastKey);}
+async function decodeTrack(){
+  let result;
+  do{
+    result=call("F");
+    if(result==="more")await phoenix.sleep(1);
+  }while(result==="more");
+  if(result!=="ok")throw Error(result);
+}
+function saveImport(name,bytes){
+  if(!phoenix.storage)return "Siap";
+  const key=call("K");
+  if(!validKey(key))return "Siap, belum tersimpan • "+key;
+  const exists=tracks.some(t=>t.id===key);
+  const item={id:key,name,bytes,ms:snapshot().dur};
+  const items=exists?tracks.map(t=>t.id===key?item:t):tracks.concat(item);
+  try{saveList(items,key);loadedKey=key;}
+  catch(e){return "Siap, daftar gagal disimpan";}
+  return exists?"Sudah di daftar":"Tersimpan";
+}
+function resumeSwitch(attempt){
+  if(attempt!==ticket)return;
+  const result=call("N");
+  if(result==="BGM berjalan")watch();
+  else if(result!=="Siap"&&result!=="ok"){toast(result);watch();}
+}
+async function loadSaved(track,resume=true){
+  if(loading||!track)return false;
+  const attempt=++ticket;loading=true;
+  try{
+    await start();
+    if(attempt!==ticket)return false;
+    browsing=false;sliderNode=null;dragAt=0;confirmKey="";
+    loadedKey=song="";call("B");refresh();
+    const status=call("R"+track.id);
+    if(status!=="ok")throw Error(status+" • Pilih ulang MP3 asli.");
+    await decodeTrack();
+    loadedKey=track.id;song=track.name;
+    try{saveList(tracks,track.id);}catch(e){lastKey=track.id;toast("Pilihan terakhir gagal disimpan.");}
+    if(resume)resumeSwitch(attempt);
+    return attempt===ticket;
+  }finally{loading=false;refresh();}
+}
+const skip=delta=>run(async()=>{
+  if(!tracks.length)return showList(true);
+  const index=tracks.findIndex(t=>t.id===(loadedKey||lastKey));
+  await loadSaved(tracks[(Math.max(0,index)+delta+tracks.length)%tracks.length]);
+});
+function showList(value){
+  browsing=value;confirmKey="";dragAt=0;sliderNode=null;
+  page=Math.max(0,Math.floor(tracks.findIndex(t=>t.id===lastKey)/4));
+  refresh();
+}
+function removeCopy(track){
+  return run(async()=>{
+    if(loading||!tracks.includes(track))return;
+    if(confirmKey!==track.id){confirmKey=track.id;refresh();return;}
+    confirmKey="";await start();
+    if(loading||!tracks.includes(track))return;
+    const next=tracks.filter(t=>t.id!==track.id);
+    const old=tracks,prev=lastKey;
+    saveList(next,prev===track.id?next[0]?.id||"":prev);
+    const result=call("X"+track.id);
+    if(result!=="ok"){
+      saveList(old,prev);throw Error(result);
+    }
+    if(loadedKey===track.id){ticket++;call("B");song=loadedKey="";}
+    page=Math.min(page,Math.max(0,Math.ceil(tracks.length/4)-1));
+    toast("Salinan dihapus. MP3 asli tetap ada.");refresh();
+  });
+}
+function libraryView(){
+  const pages=Math.max(1,Math.ceil(tracks.length/4));
+  const move=delta=>()=>{page=(page+delta+pages)%pages;confirmKey="";refresh();};
+  const size=tracks.reduce((s,t)=>s+(Number(t.bytes)||0),0)/1048576;
+  const rows=tracks.slice(page*4,page*4+4).map(t=>{
+    if(confirmKey===t.id)return row(key("Batal",()=>{confirmKey="";refresh();}),key("Hapus salinan?",removeCopy(t),true));
+    const item=box({direction:"column",flex:4,gap:2,padding:[9,6,9,6],radius:10,
+      background:lastKey===t.id?0xff493d8d:0xff333642,accessibilityLabel:t.name},
+      [textNode(t.name.replace(/\.mp3$/i,""),14),textNode(time(t.ms||0)+(lastKey===t.id?"   •   Dipilih":""),12,0xffd1d3e2)],
+      run(()=>loadSaved(t)));
+    return row(item,key("Hapus",removeCopy(t)));
+  });
+  return box({direction:"column",width:"fill",background:0xff20222b,radius:18,padding:[15,14,15,20],gap:9},[
+    row(key("Pemutar",()=>showList(false)),key("+ MP3",pick,true),key("Tutup",closePanel)),
+    textNode("Lagu tersimpan  •  "+tracks.length+"   /   "+size.toFixed(1)+" MiB",14),
+    ...(rows.length?rows:[textNode("Tekan + MP3 untuk menyimpan lagu di HP.",13)]),
+    ...(pages>1?[row(key("‹",move(-1)),textNode((page+1)+" / "+pages),key("›",move(1)))]:[])
+  ]);
+}
+
 const control=key=>run(async()=>{
   await start();
   if(loading&&key==="P")return toast("Tunggu MP3 selesai diproses.");
+  if(key==="P"&&!song&&remembered()&&!await loadSaved(remembered(),false))return;
   const attempt=key==="?"?ticket:++ticket;
   let result=call(key);
   if(key==="P"&&result==="waiting"){
@@ -59,7 +166,7 @@ const control=key=>run(async()=>{
 });
 async function choose(){
   if(loading)return;
-  ticket++;loading=true;
+  const attempt=++ticket;loading=true;
   try{
     await start();
     if(!phoenix.pickFile)throw Error("Pemilih file belum tersedia.");
@@ -67,7 +174,7 @@ async function choose(){
     if(!file)return;
     if(!/\.mp3$/i.test(file.filename)||!file.data.length||file.data.length>16777216)
       throw Error("Pilih MP3 maksimal 16 MiB.");
-    song="";call("B");toast("Menyiapkan MP3…");
+    loadedKey=song="";call("B");toast("Menyiapkan MP3…");
     const data=file.data;
     for(let i=0;i<data.length;i+=16384){
       let chunk="D";
@@ -77,12 +184,12 @@ async function choose(){
       if(result!=="ok")throw Error(result);
       if(i%131072===0)await phoenix.sleep(1);
     }
-    let status;
-    do {status=call("F");if(status==="more")await phoenix.sleep(1);} while(status==="more");
-    if(status!=="ok")throw Error(status);
+    await decodeTrack();
     song=file.filename;
-    toast("Siap • "+song);
-  }finally{loading=false;}
+    const label=saveImport(song,data.length);
+    if(phoenix.storage)resumeSwitch(attempt);
+    toast(label+" • "+song);
+  }finally{loading=false;dragAt=0;refresh();}
 }
 // Android: one native slider in a modal bottom sheet. Live control is separate
 // from settings, which Android renders as numeric fields.
@@ -126,7 +233,7 @@ function nudge(delta){
   dragAt=0;refresh();
 }
 function slide(ev){
-  if(!panel||loading)return;
+  if(!panel||loading||browsing)return;
   // Android omits accessibility IDs for some injected views. In that case
   // accept one plugin slider in this modal, never Discord/settings node IDs.
   if(ev.accessibilityId&&ev.accessibilityId!=="bgm.track")return;
@@ -149,8 +256,9 @@ function key(label,fn,active=false){
     [textNode(label,13)],fn);
 }
 function player(){
+  if(browsing)return libraryView();
   const s=snapshot(),dur=s.dur;
-  const title=song?song.replace(/\.mp3$/i,""):"Pilih MP3 untuk mulai";
+  const title=(song||remembered()?.name||"Pilih MP3 untuk mulai").replace(/\.mp3$/i,"");
   const step=mode===0?1000:mode===1?100:80;
   lastThumb=mode===0?(dur?clamp(s.pos*1000/dur,1000):0):mode===1?remote:local;
   const label=mode===0?"Posisi lagu":mode===1?"Volume ke VC":"Volume di HP";
@@ -162,9 +270,9 @@ function player(){
     textNode(time(s.pos)+"  /  "+time(dur)+"     ·     "+label,13,0xffd1d3e2),
     {kind:"slider",props:{accessibilityId:"bgm.track",accessibilityLabel:label,width:"fill",height:42,
        steps:step,value:lastThumb,on:["change"],minTrackTint:0xffaea2ff,maxTrackTint:0xff535569,thumbTint:0xffe0dcff},onPress:()=>{}},
-    row(key(mode?"−5%":"−10 dtk",()=>nudge(-1)),key(s.play?"Jeda":"Putar",s.play?control("H"):dur?control("P"):pick,true),
+    row(key(mode?"−5%":"−10 dtk",()=>nudge(-1)),key(s.play?"Jeda":"Putar",s.play?control("H"):(dur||remembered())?control("P"):pick,true),
         key(mode?"+5%":"+10 dtk",()=>nudge(1))),
-    row(key("MP3",pick),key("Stop",control("S")),key("Loop",()=>{
+    row(key("+ MP3",pick),key("Stop",control("S")),key("Loop",()=>{
       cfg.loop=!cfg.loop;if(id!==undefined)call(cfg.loop?"L1":"L0");refresh();
     },cfg.loop)),
     row(key(muted?"Buka mute VC":"Mute BGM VC",()=>{
@@ -173,7 +281,8 @@ function player(){
       cfg.monitor=!cfg.monitor;
       if(id!==undefined){const result=call(cfg.monitor?"M1":"M0");if(result!=="ok")toast(result);}
       refresh();
-    },cfg.monitor))
+    },cfg.monitor)),
+    row(key("‹ Prev",skip(-1)),key("Daftar "+tracks.length,()=>showList(true),true),key("Next ›",skip(1)))
   ]);
 }
 function refresh(){
@@ -187,9 +296,14 @@ function detached(){
 function closePanel(){
   const old=panel;detached();if(old)old();
 }
-function pick(){closePanel();run(choose)();}
-function openPlayer(){
+function pick(){
+  if(loading)return;
+  closePanel();
+  run(async()=>{try{await choose();}finally{if(running&&!panel)openPlayer();}})();
+}
+function openPlayer(list=false){
   if(panel)return;
+  browsing=list===true;confirmKey="";page=0;
   if(!phoenix.ui.openSheet||!phoenix.ui.onEvent)return toast("Panel perlu izin Hooks dan Sunbird Android yang mendukung openSheet.");
   mode=0;dragAt=0;
   try{
@@ -217,13 +331,14 @@ async function updateControls(){
 }
 
 const cfg=phoenix.settings.define({
-  panel:{type:"button",title:"Buka pemutar BGM • v0.5",onPress:openPlayer},
+  panel:{type:"button",title:"Buka pemutar BGM • v0.6",onPress:openPlayer},
+  tracks:{type:"button",title:"Lagu tersimpan",onPress:()=>openPlayer(true)},
   quick:{type:"switch",title:"Tombol ♪ BGM saat mic VC aktif",default:true,onChange(v){if(!v)showDock(false);}},
-  url:{type:"text",title:"Link HTTPS libbgm.so",default:"https://raw.githubusercontent.com/darvinct/sunbird-voice-bgm/main/libbgm-v05.so"},
+  url:{type:"text",title:"Link HTTPS libbgm.so",default:"https://raw.githubusercontent.com/darvinct/sunbird-voice-bgm/main/libbgm-v06.so"},
   early:{type:"switch",title:"Siapkan mixer otomatis",description:"Aktif saat plugin dimuat, sebelum kamu masuk VC. Lagu tetap diputar manual.",default:true},
   init:{type:"button",title:"Aktifkan mixer sebelum masuk VC",onPress:run(async()=>{await start();toast("Mixer siap. Masuk VC lalu cek input.");})},
   check:{type:"button",title:"Cek input & lagu",onPress:control("?")},
-  file:{type:"button",title:"Pilih MP3",description:"Maks. 16 MiB dan 8 menit • hanya di HP",onPress:run(choose)},
+  file:{type:"button",title:"Tambah MP3",description:"Otomatis disalin ke HP • maks. 16 MiB dan 8 menit per lagu",onPress:run(choose)},
   monitor:{type:"switch",title:"Dengar BGM di HP",description:"Gunakan headset agar lagu tidak tertangkap mic.",default:true,onChange(v){
     if(id!==undefined){const result=call(v?"M1":"M0");if(result!=="ok")toast(result);}
   }},

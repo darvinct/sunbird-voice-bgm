@@ -1,10 +1,10 @@
 const fs=require('fs'),vm=require('vm'),assert=require('assert'),crypto=require("crypto");
 const code=fs.readFileSync('voice-bgm.js','utf8');
-const sha=crypto.createHash('sha256').update(fs.readFileSync('libbgm-v05.so')).digest('hex');
+const sha=crypto.createHash('sha256').update(fs.readFileSync('libbgm-v06.so')).digest('hex');
 const tick=()=>new Promise(r=>setImmediate(r));
 let cfg,ui,head,dock,sheet,slider,dismiss,unload,events=[],timers=[],live=1,play=0,ms=0;
 const phoenix={settings:{define(spec){ui=spec;cfg=Object.fromEntries(Object.entries(spec).map(([k,v])=>[k,v.default]));cfg.url="https://example.org/libbgm-v04.so";return cfg;}},
- native:{async load(url,h){assert.equal(h,sha);assert(url.endsWith("libbgm-v05.so"));return 0;},
+ native:{async load(url,h){assert.equal(h,sha);assert(url.endsWith("libbgm-v06.so"));return 0;},
  call(id,key,arg){
   if(arg==="Q")return ms+",180000,"+(live+2*play);
   events.push(arg);
