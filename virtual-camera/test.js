@@ -1,10 +1,10 @@
 const fs=require("fs"),vm=require("vm"),assert=require("assert"),crypto=require("crypto");
-const sha=crypto.createHash("sha256").update(fs.readFileSync("libvcam-v01.so")).digest("hex");
+const sha=crypto.createHash("sha256").update(fs.readFileSync("libvcam-v02.so")).digest("hex");
 const tick=()=>new Promise(r=>setImmediate(r));
 let ui,settings,data="",messages=[],events=[],ready=true;
 let file={filename:"local.mp4",data:Buffer.alloc(32769,134)};
-const phoenix={settings:{define(s){ui=s;return settings={url:"https://example.org/libvcam-v01.so",loop:true,mirror:false,fit:"fit",use:true};}},
- ui:{toast(m){messages.push(m)}},native:{async load(url,h){assert.equal(h,sha);return 0;},
+const phoenix={settings:{define(s){ui=s;return settings={url:"https://example.org/virtual-camera/libvcam-v01.so",loop:true,mirror:false,fit:"fit",use:true};}},
+ ui:{toast(m){messages.push(m)}},native:{async load(url,h){assert.equal(h,sha);assert(url.endsWith("libvcam-v02.so"));return 0;},
  call(id,key,arg){assert.equal(key,"vcam");if(arg[0]==="D")data+=arg.slice(1);else events.push(arg);
  if(arg==="R")return ready?"ready":"Error";return "ok";}},
  async pickFile(){return file;},async sleep(){}};

@@ -84,47 +84,80 @@ static void scale(U *dst,int rs,int ps,int w,int h,const U *src,int a,int b,int 
 // Match only a reader whose surface was submitted as an NDK camera output.
 typedef struct {P reader,window;int camera;} Route;
 static Route routes[32];
-static unsigned routeIndex;
+static _Atomic int problem,matched,partial;
+static int (*sharedOutput)(P,P*),(*cameraTarget)(P,P*),(*hardware)(P,P*);
+static int (*physicalOutput)(P,const char*,P*);
 static int windowHook(P reader,P *out){
  int rc=getWin(reader,out);
  if(!rc&&out&&*out){
-  enter();
-  for(int i=0;i<32;i++)if(routes[i].reader==reader&&routes[i].window==*out){leave();return rc;}
-  routes[routeIndex++%32]=(Route){reader,*out,0};leave();
+  enter();int slot=-1;
+  for(int i=0;i<32;i++){
+   if(routes[i].reader==reader){
+    if(routes[i].window!=*out)routes[i]=(Route){reader,*out,0};
+    leave();return rc;
+   }
+   if(!routes[i].reader)slot=i;
+  }
+  if(slot>=0)routes[slot]=(Route){reader,*out,0};
+  leave();
  }
  return rc;
 }
-static int cameraHook(P win,P *out){
- int rc=capture(win,out);
- if(!rc){enter();for(int i=0;i<32;i++)if(routes[i].window==win)routes[i].camera=1;leave();}
- return rc;
+static int routeCamera(P win){
+ int found=0;
+ enter();
+ for(int i=0;i<32;i++)if(win&&routes[i].window==win&&routes[i].reader){
+  routes[i].camera=1;found=1;
+ }
+ leave();
+ if(enabled){
+  if(!found){problem=3;return 0;}
+  matched=1;
+ }
+ return 1;
+}
+static int reject(P*out){if(out)*out=0;return -10001;}
+static int cameraHook(P win,P *out){return routeCamera(win)?capture(win,out):reject(out);}
+static int sharedHook(P win,P *out){return routeCamera(win)?sharedOutput(win,out):reject(out);}
+static int targetHook(P win,P *out){return routeCamera(win)?cameraTarget(win,out):reject(out);}
+static int physicalHook(P win,const char*id,P*out){
+ return routeCamera(win)?physicalOutput(win,id,out):reject(out);
 }
 static void readerGone(P r){
  enter();for(int i=0;i<32;i++)if(routes[i].reader==r)routes[i]=(Route){0};leave();dropReader(r);
 }
-typedef struct {P image;U *data[3];int size[3],made,flip,crop;} Frame;
+typedef struct {P image;U *data[3];int size[3],made,flip,crop,mask,video;} Frame;
 static Frame slots[16];
 static int allocated;
 #define BUDGET (48*1024*1024)
-static _Atomic int problem;
-static void mark(P reader,P image){
- if(!enabled||!image)return;
+static int mark(P reader,P image){
+ if(!enabled||!image)return 1;
  enter();int camera=0;
  for(int i=0;i<32;i++)if(routes[i].reader==reader&&routes[i].camera)camera=1;
  if(camera){
   I t=now();
   if(t-seen>1200000){generation++;}
   seen=t;
+  int slot=-1;
   for(int i=0;i<16;i++){
-   if(slots[i].image==image){leave();return;}
-   if(!slots[i].image){slots[i]=(Frame){.image=image,.flip=mirror,.crop=fill};leave();return;}
+   if(slots[i].image==image){leave();return 1;}
+   if(!slots[i].image)slot=i;
   }
-  problem=1;
+  if(slot<0){problem=1;leave();return 0;}
+  slots[slot]=(Frame){.image=image,.flip=mirror,.crop=fill};
  }
- leave();
+ leave();return 1;
 }
-#define ACQ(name,fn) static int name(P r,P *out){int rc=fn(r,out);if(!rc&&out)mark(r,*out);return rc;}
-#define ACQA(name,fn) static int name(P r,P *out,int*f){int rc=fn(r,out,f);if(!rc&&out)mark(r,*out);return rc;}
+// If a matched frame cannot be tracked, return NO_BUFFER_AVAILABLE instead of real pixels.
+static void (*dropAsync)(P,int);
+static int acquired(int rc,P r,P*out,int*f){
+ if(rc||!out||!*out||mark(r,*out))return rc;
+ P img=*out;*out=0;
+ if(f&&*f>=0){dropAsync(img,*f);*f=-1;}else dropImage(img);
+ return -20001;
+}
+#define ACQ(name,fn) static int name(P r,P *out){int rc=fn(r,out);return acquired(rc,r,out,0);}
+#define ACQA(name,fn) static int name(P r,P *out,int*f){int rc=fn(r,out,f);return acquired(rc,r,out,f);}
 ACQ(onLatest,latest) ACQ(onNext,next)
 ACQA(onLatestAsync,latestAsync) ACQA(onNextAsync,nextAsync)
 static void forget(P img){
@@ -134,7 +167,6 @@ static void forget(P img){
  }leave();
 }
 static void gone(P img){forget(img);dropImage(img);}
-static void (*dropAsync)(P,int);
 static void goneAsync(P img,int fence){forget(img);dropAsync(img,fence);}
 static int build(Frame*f){
  int w=0,h=0,fmt=0;
@@ -152,8 +184,15 @@ static int build(Frame*f){
    scale(p,rs,ps,a,b,frames[current]+off,k?sw/2:sw,k?sh/2:sh,k,f->flip,f->crop);
   }
  }
- if(ready)replaced=now();
+ f->video=ready;
  return 1;
+}
+static int hardwareHook(P img,P*out){
+ enter();
+ for(int i=0;i<16;i++)if(img&&slots[i].image==img){
+  problem=4;if(out)*out=0;leave();return -10004;
+ }
+ leave();return hardware(img,out);
 }
 static int dataHook(P img,int k,U**p,int*n){
  if(!p||!n||k<0||k>2)return plane(img,k,p,n);
@@ -162,6 +201,10 @@ static int dataHook(P img,int k,U**p,int*n){
   Frame*f=slots+i;
   if(!f->made)f->made=build(f)?1:-1;
   if(f->made<0){problem=2;*p=0;*n=0;leave();return -10004;}
+  if(f->video){
+   f->mask|=1<<k;partial=1;
+   if(f->mask==7)replaced=now();
+  }
   *p=f->data[k];*n=f->size[k];leave();return 0;
  }
  leave();return plane(img,k,p,n);
@@ -263,7 +306,7 @@ static int hex(U b){return b>='0'&&b<='9'?b-48:b>='a'&&b<='f'?b-87:-1;}
 static const char *command(const U*p,Z len){
  if(!len)return "Perintah kosong";
  switch(*p){
- case 'E':enabled=len==2&&p[1]=='1';if(!enabled){seen=replaced=0;problem=0;}break;
+ case 'E':enabled=len==2&&p[1]=='1';if(!enabled){seen=replaced=0;problem=matched=partial=0;}break;
  case 'M':mirror=len==2&&p[1]=='1';break;
  case 'L':loop=len==2&&p[1]=='1';break;
  case 'F':fill=len==2&&p[1]=='1';break;
@@ -291,10 +334,13 @@ static const char *command(const U*p,Z len){
   }
   if(*p=='R')return "ready";
   if(!enabled)return "Video siap. Virtual Camera nonaktif.";
-  if(!seen||now()-seen>1200000)return "Kamera NDK belum terdeteksi. Kamera asli mungkin tampil!";
+  if(problem==3)return "C03 • Output kamera NDK tanpa pembaca YUV ditolak. Matikan kamera.";
+  if(problem==4)return "C04 • Buffer GPU ditolak. Matikan kamera.";
+  if(problem==1)return "C05 • Antrean penuh. Frame dibuang. Matikan kamera.";
+  if(!seen||now()-seen>1200000)return matched?"C02 • Kamera NDK tanpa frame aktif. Matikan kamera.":"C01 • Kamera NDK tidak terdeteksi. Kamera asli bisa tampil!";
   if(problem)return "Format kamera tidak cocok. Matikan kamera.";
-  if(!replaced||now()-replaced>1200000)return "Frame belum diganti. Tutup lensa kamera!";
-  return status==6?"Video selesai. Frame terakhir ditahan.":"Frame video diganti lokal. Cek tampilan di VC.";
+  if(!replaced||now()-replaced>1200000)return partial?"C07 • Belum ada frame YUV lengkap terbaru. Matikan kamera.":"C06 • Data YUV belum diminta. Matikan kamera.";
+  return status==6?"Video selesai. Frame terakhir ditahan.":"YUV lengkap dibaca lokal. Kiriman VC belum terverifikasi.";
  }
  return "ok";
 }
@@ -302,7 +348,7 @@ EXPORT void vcam(const U*p,Z n,Reply reply,P slot){
  const char *msg=command(p,n);reply(slot,(const U*)msg,strlen(msg));
 }
 EXPORT void sunbird_native_unload(void){
- enabled=0;reset();seen=0;enter();memset(routes,0,sizeof routes);leave();
+ enabled=0;reset();seen=matched=partial=0;enter();memset(routes,0,sizeof routes);leave();
  // Outstanding frame buffers can still be owned by camera consumers.
 }
 EXPORT int sunbird_native_init(const Api*a){
@@ -327,6 +373,10 @@ EXPORT int sunbird_native_init(const Api*a){
  HOOK(m,AImageReader_getWindow,windowHook,getWin);
  HOOK(m,AImageReader_delete,readerGone,dropReader);
  HOOK(c,ACaptureSessionOutput_create,cameraHook,capture);
+ HOOK(c,ACaptureSessionSharedOutput_create,sharedHook,sharedOutput);
+ HOOK(c,ACameraOutputTarget_create,targetHook,cameraTarget);
+ HOOK(c,ACaptureSessionPhysicalOutput_create,physicalHook,physicalOutput);
+ HOOK(m,AImage_getHardwareBuffer,hardwareHook,hardware);
  HOOK(m,AImage_delete,gone,dropImage);
  HOOK(m,AImage_deleteAsync,goneAsync,dropAsync);
  HOOK(m,AImage_getPlaneData,dataHook,plane);
