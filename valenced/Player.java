@@ -658,8 +658,10 @@ public final class Player implements Application.ActivityLifecycleCallbacks {
     private Dialog cameraPanel;
     private TextView videoName,videoState,linkState,frameInfo;
     private String lastSizes;
+    private Button layoutButton,restoreFit;
     private Button armButton,linkButton,selectVideo,clearVideo;
     private String cameraOption(String key){
+        if(key.equals("Q"))return "Q"+number("camera.Q",1,1);
         if(key.equals("A"))return "A"+number("camera.A",4,4);
         // A new layout key makes whole-frame fitting the upgrade default too.
         if(key.equals("F"))return "F"+number("camera.layout",0,3);
@@ -669,11 +671,12 @@ public final class Player implements Application.ActivityLifecycleCallbacks {
     private String cameraLabel(String key){
         String value=cameraOption(key);
         boolean on=value.endsWith("1");
+        if(key.equals("Q"))return on?"Detail  ·  Auto":"Detail  ·  Mati";
         if(key.equals("A"))return "Rotasi  ·  "+new String[]{"0°","90°","180°","270°","Auto"}[value.charAt(1)-'0'];
         if(key.equals("F"))return new String[]{"Rasio asli","Fill (potong)","Aman desktop","Aman kotak"}[value.charAt(1)-'0'];
         return (key.equals("L")?"Loop":"Mirror")+(on?"  ·  Aktif":"  ·  Mati");
     }
-    private void option(LinearLayout parent,String key){
+    private Button option(LinearLayout parent,String key){
         final Button[] self=new Button[1];
         self[0]=button(parent,cameraLabel(key),true,()->{
             if(videoBusy){message("Tunggu video siap");return;}
@@ -685,8 +688,16 @@ public final class Player implements Application.ActivityLifecycleCallbacks {
                 lastSizes=null;
             }else prefs.setProperty("camera."+key,Integer.toString(n));
             if(camLoaded)engine.camera(cameraOption(key));
-            persist();self[0].setText(cameraLabel(key));
+            persist();self[0].setText(cameraLabel(key));refreshVideo();
         });
+        return self[0];
+    }
+    private void restoreOriginal(){
+        if(videoBusy||dead)return;
+        prefs.setProperty("camera.layout","0");
+        if(camLoaded)engine.camera("F0");
+        if(layoutButton!=null)layoutButton.setText(cameraLabel("F"));
+        lastSizes=null;persist();refreshVideo();
     }
     private boolean canReplace(){
         if(videoBusy||dead||!ready)return false;
@@ -725,7 +736,7 @@ public final class Player implements Application.ActivityLifecycleCallbacks {
                         if(dead)return;
                         if("active".equals(engine.camera("G")))throw new IOException("Matikan kamera Discord dulu");
                         check(engine.camera("B"));reset=true;
-                        for(String key:new String[]{"A","L","M","F"})check(engine.camera(cameraOption(key)));
+                        for(String key:new String[]{"A","L","M","F","Q"})check(engine.camera(cameraOption(key)));
                         byte[] block=new byte[65536];int n,total=0;
                         while(!dead&&(n=in.read(block))!=-1){
                             if(n==0)throw new IOException("Gagal membaca video");
@@ -807,19 +818,43 @@ public final class Player implements Application.ActivityLifecycleCallbacks {
             }
         }
     }
-    private String frameDescription(String raw){
+    private int[] parseSizes(String raw){
         String[] parts=raw.split(",");
-        if(parts.length!=6)return "";
+        if(parts.length!=6)return null;
         int[] size=new int[6];
         for(int i=0;i<6;i++){
-            if(parts[i].length()!=4)return "";
+            if(parts[i].length()!=4)return null;
             for(int j=0;j<4;j++){
                 int v=parts[i].charAt(j)-'0';
-                if(v<0||v>9)return "";
+                if(v<0||v>9)return null;
                 size[i]=size[i]*10+v;
             }
         }
-        if(size[0]==0||size[1]==0)return "";
+        if(size[0]==0||size[1]==0)return null;
+        return size;
+    }
+    private String sizeHint(String raw,int mode){
+        int[] d=parseSizes(raw);
+        if(d==null||d[2]==0||d[3]==0||d[4]==0||d[5]==0)return "";
+        if(mode==2||mode==3){
+            double gain=Math.min((double)d[2]/d[4],(double)d[3]/d[5]);
+            if(gain>1.05){
+                int w=(int)Math.round(gain*d[4]),h=(int)Math.round(gain*d[5]);
+                return "Rasio asli bisa memperbesar isi ke sekitar "+w+"×"+h+" tanpa memotong MP4.";
+            }
+        }
+        if(mode==1)return "Fill memotong tepi. Pilih Rasio asli untuk gambar utuh.";
+        if(d[4]*d[5]>d[0]*d[1]*1.2)return "Gambar diperbesar. Coba MP4 asli beresolusi lebih tinggi.";
+        if(d[4]*d[5]<d[0]*d[1]*0.5){
+            if((d[0]>d[1]&&d[2]<d[3])||(d[0]<d[1]&&d[2]>d[3]))
+                return "Orientasi berbeda. Coba samakan arah layar dengan MP4 dan cek apakah Isi membesar.";
+            return "Gambar diperkecil agar muat. Ukuran Isi menunjukkan detail lokal sebelum dikirim.";
+        }
+        return "";
+    }
+    private String frameDescription(String raw){
+        int[] size=parseSizes(raw);
+        if(size==null)return "";
         String label="MP4 "+size[0]+"×"+size[1];
         if(size[2]>0)label+="  ·  Kamera "+size[2]+"×"+size[3]+"  ·  Isi "+size[4]+"×"+size[5];
         return label;
@@ -834,6 +869,10 @@ public final class Player implements Application.ActivityLifecycleCallbacks {
             "Menjaga gambar utuh di tengah kotak desktop 16:9.",
             "Menjaga gambar utuh di tengah kotak 1:1."
         }[number("camera.layout",0,3)];
+        int mode=number("camera.layout",0,3);
+        String advice=sizeHint(sizes,mode);
+        if(!advice.isEmpty())hint=advice;
+        restoreFit.setVisibility(mode!=0?View.VISIBLE:View.GONE);
         String dims=frameDescription(sizes);
         updateText(frameInfo,dims.isEmpty()?hint:hint+"\n"+dims);
     }
@@ -883,7 +922,7 @@ public final class Player implements Application.ActivityLifecycleCallbacks {
         LinearLayout root=new LinearLayout(activity);root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(dp(18),dp(12),dp(18),dp(18));scroll.addView(root);
         LinearLayout header=row(root);
-        TextView brand=text(header,"VIRTUAL CAMERA  /  0.3.2");brand.setTextColor(ACCENT);brand.setTextSize(12);
+        TextView brand=text(header,"VIRTUAL CAMERA  /  0.3.3");brand.setTextColor(ACCENT);brand.setTextSize(12);
         brand.setLayoutParams(new LinearLayout.LayoutParams(0,-2,1));
         TextView close=text(header,"Kembali");close.setTextColor(SOFT);close.setGravity(Gravity.CENTER);
         close.setMinHeight(dp(42));close.setMinWidth(dp(62));close.setOnClickListener(v->dialog.cancel());
@@ -897,7 +936,9 @@ public final class Player implements Application.ActivityLifecycleCallbacks {
         note.setTextColor(0xffffbd96);note.setTextSize(13);
         armButton=button(row(root),"Aktifkan kamera virtual",true,this::armCamera);
         r=row(root);option(r,"L");option(r,"M");
-        r=row(root);option(r,"F");option(r,"A");
+        r=row(root);layoutButton=option(r,"F");option(r,"A");
+        r=row(root);option(r,"Q");
+        restoreFit=button(r,"Pakai rasio asli",true,this::restoreOriginal);
         frameInfo=text(root,"");frameInfo.setTextColor(ACCENT);frameInfo.setTextSize(12);lastSizes=null;
         linkButton=button(row(root),"BGM otomatis  ·  Mati",true,this::toggleLink);
         linkState=text(root,"");linkState.setTextSize(13);linkState.setTextColor(SOFT);
@@ -908,7 +949,7 @@ public final class Player implements Application.ActivityLifecycleCallbacks {
     }
     private void dropCameraPanel(){
         cameraPanel=null;videoName=videoState=linkState=frameInfo=null;lastSizes=null;
-        armButton=linkButton=selectVideo=clearVideo=null;
+        layoutButton=restoreFit=armButton=linkButton=selectVideo=clearVideo=null;
     }
     private void showSheet(Dialog dialog,ScrollView scroll){
         dialog.setContentView(scroll);dialog.setCanceledOnTouchOutside(true);
@@ -926,7 +967,7 @@ public final class Player implements Application.ActivityLifecycleCallbacks {
         if(dead||destroyed(activity))return;
         if(!ready){
             if(diagnostics!=null&&diagnostics.isShowing())return;
-            AlertDialog.Builder dialog=new AlertDialog.Builder(activity).setTitle("Voice BGM • 0.3.2")
+            AlertDialog.Builder dialog=new AlertDialog.Builder(activity).setTitle("Voice BGM • 0.3.3")
                 .setMessage(starting?"Menyiapkan mixer…":failure)
                 .setNegativeButton("Tutup",null);
             if(!starting)dialog.setPositiveButton("Coba lagi",(d,i)->startMixer());
@@ -940,7 +981,7 @@ public final class Player implements Application.ActivityLifecycleCallbacks {
         LinearLayout root=new LinearLayout(activity);root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(dp(18),dp(12),dp(18),dp(18));scroll.addView(root);
         LinearLayout header=row(root);
-        TextView brand=text(header,"VOICE BGM  /  0.3.2");brand.setTextSize(12);brand.setLetterSpacing(.09f);
+        TextView brand=text(header,"VOICE BGM  /  0.3.3");brand.setTextSize(12);brand.setLetterSpacing(.09f);
         brand.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);brand.setTextColor(ACCENT);
         brand.setLayoutParams(new LinearLayout.LayoutParams(0,-2,1));
         TextView close=text(header,"Tutup");close.setTextColor(SOFT);close.setGravity(Gravity.CENTER);

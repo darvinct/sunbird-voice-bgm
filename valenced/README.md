@@ -1,15 +1,26 @@
-# Voice BGM untuk Valenced • 0.3.2
+# Voice BGM untuk Valenced • 0.3.3
 
 Versi uji coba Android ARM64, Android 9+ dengan AAudio Voice Communication. Plugin ini mengadaptasi mixer Voice BGM 0.6.0 dari commit a2e6ddf. UI Android dan adapter JNI dibuat khusus untuk Valenced. Sunbird tidak diperlukan.
 
 ## Pasang dan putar manual
 
-1. Unduh [Voice-BGM-Valenced-v0.3.2.zip](https://raw.githubusercontent.com/darvinct/sunbird-voice-bgm/main/valenced/Voice-BGM-Valenced-v0.3.2.zip) dan biarkan tetap berbentuk ZIP.
+1. Unduh [Voice-BGM-Valenced-v0.3.3.zip](https://raw.githubusercontent.com/darvinct/sunbird-voice-bgm/main/valenced/Voice-BGM-Valenced-v0.3.3.zip) dan biarkan tetap berbentuk ZIP.
 2. Di Discord, buka Settings → Valenced → Plugins → Advanced → Install from file. Pilih ZIP, tinjau lalu aktifkan. Plugin native menjalankan kode di dalam proses Discord. Hanya pasang paket yang kamu percaya.
 3. Tutup penuh Discord dan buka lagi sebelum masuk VC. Jika plugin lain juga mengubah jalur mic, nonaktifkan dulu.
 4. Ketuk tombol ♫ BGM. Geser tombol untuk memindahkan posisinya. Tekan + MP3 dan pilih satu MP3 lokal hingga 16 MiB, maksimal 8 menit. Tunggu sampai judul muncul.
 5. Masuk VC privat, cek status input di panel lalu tekan Putar. Jika input belum terdeteksi, coba sambungkan ulang VC. Gunakan headset untuk Dengar di HP. Minta teman memeriksa hasilnya.
 6. Tekan Stop sebelum pindah panggilan atau keluar VC. Menutup panel tidak menghentikan lagu. Setelah menonaktifkan atau memperbarui plugin, tutup penuh dan buka lagi Discord.
+
+## Memeriksa gambar buram di 0.3.3
+
+Pasang sebagai pembaruan dan tutup penuh Discord sebelum membukanya lagi. Di **♫ BGM → Kamera**, pilih **Rasio asli** dan **Detail · Auto**. Setelan bingkai lama tetap tersimpan. Tombol **Pakai rasio asli** muncul jika mode lain sedang aktif. Uji di VC privat dengan kedua lensa tertutup dan minta teman memastikan video yang terlihat.
+
+- **MP4** menunjukkan ukuran sumber setelah rotasi file. **Kamera** adalah ukuran bingkai lokal sesuai koreksi rotasi. **Isi** menunjukkan area gambar di dalam bingkai tersebut. Ketiganya diukur sebelum proses pengiriman Discord.
+- Jika Aman desktop atau Aman kotak mengurangi ruang gambar, panel memberi perkiraan ukuran yang bisa diperoleh dengan Rasio asli. Contoh simulasi dengan video vertikal 1080×1920 dan kamera 480×640 menghasilkan isi 152×270 pada Aman desktop dan 360×640 pada Rasio asli. Gunakan mode aman hanya saat tepi terpotong di sisi penerima.
+- Detail Auto aktif secara bawaan. Saat gambar diperkecil cukup banyak, plugin meningkatkan kontras tepi secara terbatas pada komponen terang-gelap, tanpa mengubah warna dasar atau memperbesar resolusi kamera. Tekan tombol Detail untuk membandingkan hasil pada bagian video yang sama. Jika muncul garis atau tekstur kasar, gunakan Detail Mati.
+- Jika area Isi kecil, penajaman tidak dapat mengembalikan seluruh detail MP4. Jika tampilan lokal sudah jelas tetapi tampilan teman pecah, bandingkan pada ukuran tampilan yang sama. Plugin tidak mengukur kualitas koneksi, kompresi atau resolusi yang diterima teman.
+
+Pengujian lokal meliputi ukuran gambar aktif, batas koreksi, gambar 1:1, warna dan baris dengan ruang tambahan. Jalankan `clang -O2 test-detail.c -ldl -pthread -o /tmp/test-detail && /tmp/test-detail` di Linux. Kompatibilitas perangkat dan kualitas panggilan nyata perlu diuji di HP dan sisi penerima.
 
 ## Gambar utuh di 0.3.2
 
@@ -30,7 +41,7 @@ Uji pertama di VC privat dengan kedua lensa tertutup dan periksa hasil dari sisi
 
 ## Perbaikan C01 di 0.3.1
 
-Jika kamera fisik terlihat, matikan kamera Discord terlebih dahulu. Perbarui ZIP di atas plugin lama, tutup penuh Discord dan buka lagi. Cek angka **0.3.2** di panel Kamera sebelum menguji. Aktifkan kamera virtual sebelum menyalakan kamera Discord dan tutup kedua lensa saat uji privat. Pastikan teman melihat klip yang dipilih.
+Jika kamera fisik terlihat, matikan kamera Discord terlebih dahulu. Perbarui ZIP di atas plugin lama, tutup penuh Discord dan buka lagi. Cek angka **0.3.3** di panel Kamera sebelum menguji. Aktifkan kamera virtual sebelum menyalakan kamera Discord dan tutup kedua lensa saat uji privat. Pastikan teman melihat klip yang dipilih.
 
 - 0.3.0 hanya mendukung pembaca YUV kamera NDK. 0.3.1 juga mencoba sesi Camera2 Java biasa dengan satu output. Tujuan kamera dialihkan ke pembaca terpisah. Plugin membuang gambar fisiknya tanpa membaca piksel dan menulis MP4 ke tujuan semula dalam format YUV atau melalui Canvas. BGM otomatis menunggu konfirmasi penulisan lokal.
 - Sesi Camera2 yang terdeteksi dengan beberapa output, mode khusus dan jalur Camera1 lama yang terdeteksi ditolak selama kamera virtual aktif. Pengaman ini hanya berlaku jika jalur terkait berhasil dipantau. Kamera tetap bisa tampil pada jalur lain. Jangan gunakan sebagai pelindung privasi.

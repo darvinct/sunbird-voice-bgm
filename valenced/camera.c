@@ -145,6 +145,30 @@ static inline U filter(const U *src,int stride,const Span *s,int unit,U black){
  for(int i=s->lo+1;i<s->hi;i++)value+=src[i*stride]*unit;
  return (value+s->sum/2)/s->sum;
 }
+// Restrained luma enhancement after downsampling. Do not boost noise, include
+// black bars in the neighborhood or create extrema outside nearby samples.
+static _Atomic int detail=1;
+static U lines[3][1920];
+static void sharpen(U *dst,int rs,int w,int h){
+ if(w<3||h<3)return;
+ memcpy(lines[0],dst,w);memcpy(lines[1],dst+rs,w);
+ for(int j=1;j<h-1;j++){
+  U *above=lines[(j-1)%3],*mid=lines[j%3],*below=lines[(j+1)%3],*out=dst+j*rs;
+  memcpy(below,out+rs,w);
+  for(int i=1;i<w-1;i++){
+   int center=mid[i],a=mid[i-1],b=mid[i+1],c=above[i],d=below[i];
+   int low=a<b?a:b,high=a>b?a:b;
+   if(c<low)low=c;
+   if(d<low)low=d;
+   if(c>high)high=c;
+   if(d>high)high=d;
+   if(low>=center||high<=center||high-low<12)continue;
+   int lift=(4*center-a-b-c-d)/8;
+   int value=center+(lift>8?8:lift< -8?-8:lift);
+   out[i]=value<low?low:value>high?high:value;
+  }
+ }
+}
 static void scale(U *dst,int rs,int ps,int w,int h,const U *src,int a,int b,int chroma,int flip,int mode,int rot,int vertical){
  const int rw=(rot&1)?b:a,rh=(rot&1)?a:b;
  const int swidth=sarW,sheight=sarH;
@@ -184,20 +208,44 @@ static void scale(U *dst,int rs,int ps,int w,int h,const U *src,int a,int b,int 
  }
  // Fill can exceed the output by a large factor for narrow videos.
  // Use 64-bit coordinates for interpolation in very wide virtual images.
+ int xFirst=x0>0?x0:0,xEnd=x0+dw<w?x0+dw:w;
+ int yFirst=y0>0?y0:0,yEnd=y0+dh<h?y0+dh:h;
+ int active=xEnd-xFirst;
+ // Scale only the picture. For portrait clips, padding can be most of the surface.
+ if(active<w||yEnd-yFirst<h){
+  for(int y=0;y<h;y++){
+   U *line=dst+y*rs;
+   if(ps==1)memset(line,black,w);
+   else for(int x=0;x<w;x++)line[x*ps]=black;
+  }
+ }
  axis(w,x0,dw,rw);
  for(int y=0;y<rh;y++){
   const U *row=src+y*strideY;
-  U *line=scaled+y*w;
-  for(int x=0;x<w;x++)line[x]=filter(row,strideX,spans+x,dw,black);
+  U *line=scaled+y*active;
+  if(strideX==1&&dw==rw)memcpy(line,row+xFirst-x0,active);
+  else if(rw==dw*2&&strideX==1){
+   const U *r=row+(xFirst-x0)*2;
+   for(int x=0;x<active;x++)line[x]=(r[x*2]+r[x*2+1]+1)>>1;
+  }else if(rw==dw*3&&strideX==1){
+   const U *r=row+(xFirst-x0)*3;
+   for(int x=0;x<active;x++)line[x]=(r[x*3]+r[x*3+1]+r[x*3+2]+1)/3;
+  }else for(int x=0;x<active;x++)line[x]=filter(row,strideX,spans+x+xFirst,dw,black);
  }
  axis(h,y0,dh,rh);
- for(int y=0;y<h;y++){
+ for(int y=yFirst;y<yEnd;y++){
   const Span *s=spans+y;
-  U *line=dst+y*rs;
-  if(!s->sum){for(int x=0;x<w;x++)line[x*ps]=black;continue;}
-  if(ps==1&&s->lo==s->hi){memcpy(line,scaled+s->lo*w,w);continue;}
-  for(int x=0;x<w;x++)line[x*ps]=filter(scaled+x,w,s,dh,black);
+  U *line=dst+y*rs+xFirst*ps;
+  const U *row=scaled+s->lo*active;
+  if(ps==1&&s->lo==s->hi){memcpy(line,row,active);continue;}
+  if(ps==1&&rh==dh*2){
+   for(int x=0;x<active;x++)line[x]=(row[x]+row[x+active]+1)>>1;
+  }else if(ps==1&&rh==dh*3){
+   for(int x=0;x<active;x++)line[x]=(row[x]+row[x+active]+row[x+active*2]+1)/3;
+  }else for(int x=0;x<active;x++)line[x*ps]=filter(scaled+x,active,s,dh,black);
  }
+ if(!chroma&&ps==1&&detail&&rw>=dw&&rh>=dh&&(rw*5>=dw*6||rh*5>=dh*6))
+  sharpen(dst+yFirst*rs+xFirst,rs,active,yEnd-yFirst);
 }
 // Match only a reader whose surface was submitted as an NDK camera output.
 typedef struct {P reader,window;int camera;} Route;
@@ -555,6 +603,9 @@ static const char *command(const U*p,Z len){
  case 'A':
   if(len!=2||p[1]<'0'||p[1]>'4')return "Rotasi tidak valid";
   manualTurns=p[1]=='4'?-1:p[1]-'0';break;
+ case 'Q':
+  if(len!=2||(p[1]!='0'&&p[1]!='1'))return "Pilihan detail tidak valid";
+  detail=p[1]-'0';break;
  case 'M':mirror=len==2&&p[1]=='1';break;
  case 'L':loop=len==2&&p[1]=='1';break;
  case 'F':
