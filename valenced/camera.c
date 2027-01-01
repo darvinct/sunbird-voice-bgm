@@ -75,6 +75,7 @@ static int unpack(P image,int slot,int *pw,int *ph){
 // Quarter turns clockwise. Frame coordinates precede Discord's portrait correction.
 static _Atomic int sensorTurns=-1,manualTurns=-1,videoTurns=0;
 typedef struct {uint32_t tag;uint8_t type;uint32_t count;const int32_t *values;} Entry;
+static _Atomic int ndkOpened;
 static int (*cameraOpen)(P,const char*,P,P*);
 static int (*characteristics)(P,const char*,P*);
 static int (*entryFor)(P,uint32_t,Entry*);
@@ -92,7 +93,7 @@ static int opened(P manager,const char*id,P callbacks,P *device){
   releaseMetadata(metadata);
  }
  int rc=cameraOpen(manager,id,callbacks,device);
- if(!rc)sensorTurns=sensor;
+ if(!rc){sensorTurns=sensor;if(enabled)ndkOpened=1;}
  return rc;
 }
 static int correction(int w,int h){
@@ -413,10 +414,62 @@ EXPORT int vcam_append(const U*data,Z n){
  return 0;
 }
 static int hex(U b){return b>='0'&&b<='9'?b-48:b>='a'&&b<='f'?b-87:-1;}
+// Camera2 redirects the hardware stream into a private timing reader. Only
+// decoded MP4 pixels are ever written to the original application surface.
+static int javaReader;
+static _Atomic int javaVideo;
+static U scratch[PIX*3/2];
+static U clamp8(int v){return v<0?0:v>255?255:v;}
+EXPORT int vcam_render(int w,int h,int sensor,U *y,Z yc,int yr,U*u,Z uc,int ur,int up,U*v,Z vc,int vr,int vp){
+ if(!valid(w,h)||!y||sensor< -1||sensor>3)return -1;
+  U *out=y;int rgba=!u&&!v;
+ if(rgba){if(yc<(Z)w*h*4)return -1;}
+ else if(!u||!v||yr<w||yr>16384||ur>16384||vr>16384||
+   up<1||up>4||vp<1||vp>4||ur<1+(w/2-1)*up||vr<1+(w/2-1)*vp||
+   yc<(Z)(h-1)*yr+w||uc<(Z)(h/2-1)*ur+(w/2-1)*up+1||
+   vc<(Z)(h/2-1)*vr+(w/2-1)*vp+1)return -1;
+ enter();
+ if(!enabled||!ready||(status!=1&&status!=6)){leave();return -2;}
+ I t=now();
+ if(activeReader!=&javaReader||!seen||t-seen>1200000){
+  activeReader=&javaReader;started=t;generation++;replaced=partial=0;
+  if(initialW){current=0;sw=initialW;sh=initialH;}
+ }
+ seen=observed=t;matched=1;
+ int a=sw,b=sh,fix=manualTurns,flip=mirror,crop=fill;
+ if(!valid(a,b)){leave();return -2;}
+ if(fix<0)fix=sensor<0?(w>h?1:0):(4-sensor)%4;
+ int rot=(videoTurns+fix)%4;
+ if(rgba){y=scratch;u=y+w*h;v=u+w*h/4;yr=w;ur=vr=w/2;up=vp=1;}
+ U *src=frames[current];
+ scale(y,yr,1,w,h,src,a,b,0,flip,crop,rot,fix&1);
+ scale(u,ur,up,w/2,h/2,src+a*b,a/2,b/2,1,flip,crop,rot,fix&1);
+ scale(v,vr,vp,w/2,h/2,src+a*b+a*b/4,a/2,b/2,1,flip,crop,rot,fix&1);
+ if(rgba){
+  U *dst=out;
+  for(int j=0;j<h;j++)for(int i=0;i<w;i++){
+   int k=(j/2)*(w/2)+i/2,C=298*(y[j*w+i]-16),D=u[k]-128,E=v[k]-128;
+   *dst++=clamp8((C+409*E+128)>>8);
+   *dst++=clamp8((C-100*D-208*E+128)>>8);
+   *dst++=clamp8((C+516*D+128)>>8);
+   *dst++=255;
+  }
+ }
+ leave();return 0;
+}
 static const char *command(const U*p,Z len){
  if(!len)return "Perintah kosong";
  if(enabled&&(*p=='B'||*p=='D'||*p=='P'||*p=='X'))return "Nonaktifkan kamera virtual dulu";
  switch(*p){
+ case 'J':{
+  if(len!=2||(p[1]!='0'&&p[1]!='1'))return "Perintah tidak valid";
+  enter();
+  if(activeReader==&javaReader){
+   if(p[1]=='1'&&enabled&&ready){replaced=now();javaVideo=1;}
+   if(p[1]=='0'){activeReader=0;observed=seen=started=replaced=0;matched=javaVideo=0;generation++;}
+  }
+  leave();break;
+ }
  case 'V':{
   I t=now(),r=replaced,q=seen;
   if(!enabled)return "off";
@@ -430,7 +483,7 @@ static const char *command(const U*p,Z len){
  enter();
  if(p[1]=='1'&&(!ready||(status!=1&&status!=6))){leave();return "Video belum siap";}
  if(observed&&now()-observed<=1200000){leave();return "Matikan kamera Discord dulu";}
- enabled=p[1]=='1';if(!enabled){seen=started=replaced=0;activeReader=0;problem=matched=partial=0;}leave();break;
+ javaVideo=ndkOpened=0;enabled=p[1]=='1';if(!enabled){seen=started=replaced=0;activeReader=0;problem=matched=partial=0;}leave();break;
  case 'A':
   if(len!=2||p[1]<'0'||p[1]>'4')return "Rotasi tidak valid";
   manualTurns=p[1]=='4'?-1:p[1]-'0';break;
@@ -464,9 +517,10 @@ static const char *command(const U*p,Z len){
   if(problem==3)return "C03 • Output kamera NDK tanpa pembaca YUV ditolak. Matikan kamera.";
   if(problem==4)return "C04 • Buffer GPU ditolak. Matikan kamera.";
   if(problem==1)return "C05 • Antrean penuh. Frame dibuang. Matikan kamera.";
-  if(!seen||now()-seen>1200000)return matched?"C02 • Kamera NDK tanpa frame aktif. Matikan kamera.":"C01 • Kamera NDK tidak terdeteksi. Kamera asli bisa tampil!";
+  if(!seen||now()-seen>1200000)return matched?"C02 • Kamera NDK tanpa frame aktif. Matikan kamera.":ndkOpened?"C08 • Kamera NDK dibuka tanpa jalur YUV. Matikan kamera.":"C01 • Jalur kamera belum terdeteksi. Matikan jika sudah on cam.";
   if(problem)return "Format kamera tidak cocok. Matikan kamera.";
   if(!replaced||now()-replaced>1200000)return partial?"C07 • Belum ada frame YUV lengkap terbaru. Matikan kamera.":"C06 • Data YUV belum diminta. Matikan kamera.";
+  if(javaVideo)return status==6?"Camera2 • Frame terakhir ditahan.":"Camera2 • MP4 ditulis lokal. Cek hasil dari teman.";
   return status==6?"Video selesai. Frame terakhir ditahan.":"YUV lengkap dibaca lokal. Kiriman VC belum terverifikasi.";
  }
  return "ok";

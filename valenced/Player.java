@@ -25,6 +25,7 @@ public final class Player implements Application.ActivityLifecycleCallbacks {
         void record(Object data,int unit,int offset,int count,int session,int rate,int channels,int format);
         int cameraBoot(String path);
         String camera(String command);
+        int renderFrame(int w,int h,int sensor,java.nio.ByteBuffer y,int yr,java.nio.ByteBuffer u,int ur,int up,java.nio.ByteBuffer v,int vr,int vp);
         int appendVideo(byte[] data,int n);
         void finishAudio();
     }
@@ -225,7 +226,7 @@ public final class Player implements Application.ActivityLifecycleCallbacks {
         main.post(()->{detach();if(app!=null)app.unregisterActivityLifecycleCallbacks(this);});
         main.removeCallbacks(videoTick);
         videoWorker.execute(()->{
-            worker.execute(()->{removeRecord();if(nativeStarted){ready=false;engine.finishAudio();nativeStarted=false;}});
+            worker.execute(()->{if(cameraRoute!=null)cameraRoute.shutdown();removeRecord();if(nativeStarted){ready=false;engine.finishAudio();nativeStarted=false;}});
             worker.shutdown();
         });
         videoWorker.shutdown();
@@ -650,6 +651,7 @@ public final class Player implements Application.ActivityLifecycleCallbacks {
     // The camera is opt-in and loaded only after the video picker returns.
     private final ExecutorService videoWorker=Executors.newSingleThreadExecutor();
     private volatile boolean camLoaded,videoBusy;
+    private volatile CameraRoute cameraRoute;
     private boolean videoReady,armed,follow,ownsSong,attempted;
     private long linkDeadline;
     private String videoLabel="",videoError="";
@@ -706,6 +708,8 @@ public final class Player implements Application.ActivityLifecycleCallbacks {
                     if(!camLoaded){
                         int rc=engine.cameraBoot(new File(moduleDir,"libvcam-val.so").getAbsolutePath());
                         if(rc!=0)throw new IOException("K"+rc+" • Modul kamera tidak cocok. Jangan nyalakan kamera.");
+                        cameraRoute=new CameraRoute(app,engine);
+                        cameraRoute.install();
                         camLoaded=true;
                     }
                     try(InputStream in=resolver.openInputStream(uri)){
@@ -750,9 +754,9 @@ public final class Player implements Application.ActivityLifecycleCallbacks {
     }
     private void armCamera(){
         if(!videoReady||videoBusy||dead)return;
-        String reply=engine.camera(armed?"E0":"E1");
+        String reply=cameraRoute.arm(!armed);
         if(!"ok".equals(reply)){message(reply);return;}
-        armed=!armed;videoError="";
+        armed=!armed;videoError="";warnedCamera=false;
         if(!armed)unlink();
         refreshVideo();
     }
@@ -799,21 +803,26 @@ public final class Player implements Application.ActivityLifecycleCallbacks {
         main.removeCallbacks(videoTick);
         if(!dead&&(armed||cameraPanel!=null))main.post(videoTick);
     }
+    private boolean warnedCamera;
     private final Runnable videoTick=new Runnable(){
         public void run(){
             if(dead||!ready)return;
-            String s=armed?engine.camera("V"):"off";
-            if(follow&&"error".equals(s))message("BGM otomatis dimatikan. Cek jalur kamera.");
+            String error=armed?cameraRoute.error():"";
+            String s=!error.isEmpty()?"error":armed?engine.camera("V"):"off";
+            boolean warn=armed&&("error".equals(s)||(!"video".equals(s)&&cameraRoute.noOutput()));
+            if(warn&&!warnedCamera)message("MP4 belum terverifikasi. Jika on cam, matikan kamera Discord sekarang.");
+            warnedCamera=warn;
             syncSong(s);
             if(cameraPanel!=null){
                 updateText(videoName,videoLabel.isEmpty()?"Belum ada video":videoLabel);
                 String info=videoBusy?"Menyiapkan video…":!videoError.isEmpty()?videoError:
-                    !videoReady?"MP4 hingga 16 MiB  ·  H.264 720p disarankan":
+                    !error.isEmpty()?error:!videoReady?"MP4 hingga 16 MiB  ·  H.264 720p disarankan":
                     !armed?"Video siap. Aktifkan sebelum on cam.":
+                    warn?cameraRoute.detail():
                     "idle".equals(s)?"Menunggu kamera Discord. Jika sudah on cam, matikan dan cek jalur.":
-                    "waiting".equals(s)?"Menunggu frame lengkap…":engine.camera("?");
+                    "waiting".equals(s)?"Menunggu frame lengkap…":cameraRoute.detail();
                 updateText(videoState,info);
-                videoState.setTextColor(s.equals("video")?0xff98eab8:s.equals("error")||!videoError.isEmpty()?0xffffa391:SOFT);
+                videoState.setTextColor(s.equals("video")?0xff98eab8:warn||!videoError.isEmpty()?0xffffa391:SOFT);
                 armButton.setEnabled(videoReady&&!videoBusy);armButton.setAlpha(armButton.isEnabled()?1f:.5f);
                 selectVideo.setEnabled(!armed&&!videoBusy);clearVideo.setEnabled(!armed&&videoReady&&!videoBusy);
                 selectVideo.setAlpha(selectVideo.isEnabled()?1f:.5f);clearVideo.setAlpha(clearVideo.isEnabled()?1f:.5f);
@@ -835,7 +844,7 @@ public final class Player implements Application.ActivityLifecycleCallbacks {
         LinearLayout root=new LinearLayout(activity);root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(dp(18),dp(12),dp(18),dp(18));scroll.addView(root);
         LinearLayout header=row(root);
-        TextView brand=text(header,"VIRTUAL CAMERA  /  0.3");brand.setTextColor(ACCENT);brand.setTextSize(12);
+        TextView brand=text(header,"VIRTUAL CAMERA  /  0.3.1");brand.setTextColor(ACCENT);brand.setTextSize(12);
         brand.setLayoutParams(new LinearLayout.LayoutParams(0,-2,1));
         TextView close=text(header,"Kembali");close.setTextColor(SOFT);close.setGravity(Gravity.CENTER);
         close.setMinHeight(dp(42));close.setMinWidth(dp(62));close.setOnClickListener(v->dialog.cancel());
@@ -852,7 +861,7 @@ public final class Player implements Application.ActivityLifecycleCallbacks {
         r=row(root);option(r,"F");option(r,"A");
         linkButton=button(row(root),"BGM otomatis  ·  Mati",true,this::toggleLink);
         linkState=text(root,"");linkState.setTextSize(13);linkState.setTextColor(SOFT);
-        button(row(root),"Cek jalur kamera",true,()->message(videoBusy?"Tunggu video siap":camLoaded?engine.camera("?"):"Pilih MP4 dulu"));
+        button(row(root),"Cek jalur kamera",true,()->message(videoBusy?"Tunggu video siap":camLoaded?cameraRoute.detail():"Pilih MP4 dulu"));
         dialog.setOnDismissListener(d->{if(cameraPanel==dialog){dropCameraPanel();refreshVideo();}});
         showSheet(dialog,scroll);
         refreshVideo();
@@ -877,7 +886,7 @@ public final class Player implements Application.ActivityLifecycleCallbacks {
         if(dead||destroyed(activity))return;
         if(!ready){
             if(diagnostics!=null&&diagnostics.isShowing())return;
-            AlertDialog.Builder dialog=new AlertDialog.Builder(activity).setTitle("Voice BGM • 0.3.0")
+            AlertDialog.Builder dialog=new AlertDialog.Builder(activity).setTitle("Voice BGM • 0.3.1")
                 .setMessage(starting?"Menyiapkan mixer…":failure)
                 .setNegativeButton("Tutup",null);
             if(!starting)dialog.setPositiveButton("Coba lagi",(d,i)->startMixer());
@@ -891,7 +900,7 @@ public final class Player implements Application.ActivityLifecycleCallbacks {
         LinearLayout root=new LinearLayout(activity);root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(dp(18),dp(12),dp(18),dp(18));scroll.addView(root);
         LinearLayout header=row(root);
-        TextView brand=text(header,"VOICE BGM  /  0.3");brand.setTextSize(12);brand.setLetterSpacing(.09f);
+        TextView brand=text(header,"VOICE BGM  /  0.3.1");brand.setTextSize(12);brand.setLetterSpacing(.09f);
         brand.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);brand.setTextColor(ACCENT);
         brand.setLayoutParams(new LinearLayout.LayoutParams(0,-2,1));
         TextView close=text(header,"Tutup");close.setTextColor(SOFT);close.setGravity(Gravity.CENTER);

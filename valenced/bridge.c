@@ -133,6 +133,7 @@ static int videoCount;
 static _Atomic int cameraReady;
 static void (*shutdownCamera)(void);
 static void (*videoCmd)(const Byte*,Z,Reply,void*);
+static int (*renderFrame)(int,int,int,Byte*,Z,int,Byte*,Z,int,int,Byte*,Z,int,int);
 static int (*appendVideo)(const Byte*,Z);
 static int bindCamera(Z ctx,void *target,void *replacement,void **original){
  if(videoCount>=24)return -1;
@@ -157,8 +158,9 @@ JNIEXPORT jint JNICALL Java_id_darvinct_bgm_NativeAudio_cameraBoot(JNIEnv*e,jobj
  int (*start)(const Api*)=dlsym(module,"sunbird_native_init");
  shutdownCamera=dlsym(module,"sunbird_native_unload");
  videoCmd=dlsym(module,"vcam");
+ renderFrame=dlsym(module,"vcam_render");
  appendVideo=dlsym(module,"vcam_append");
- if(!start||!shutdownCamera||!videoCmd||!appendVideo)return 12;
+ if(!start||!shutdownCamera||!videoCmd||!appendVideo||!renderFrame)return 12;
  Api api={1,0,0,bindCamera,0,0};
  int rc=start(&api);
  if(rc){
@@ -183,4 +185,17 @@ JNIEXPORT jint JNICALL Java_id_darvinct_bgm_NativeAudio_appendVideo(JNIEnv*e,job
  int rc=appendVideo((Byte*)p,(Z)n);
  (*e)->ReleaseByteArrayElements(e,data,p,JNI_ABORT);
  return rc;
+}
+
+JNIEXPORT jint JNICALL Java_id_darvinct_bgm_NativeAudio_renderFrame(JNIEnv *e,jobject self,
+ jint w,jint h,jint sensor,jobject y,jint yr,jobject u,jint ur,jint up,jobject v,jint vr,jint vp){
+ if(!cameraReady||!renderFrame||!y||(!!u!=!!v))return -1;
+ Byte *yp=(*e)->GetDirectBufferAddress(e,y);
+ Byte *ub=u?(*e)->GetDirectBufferAddress(e,u):0;
+ Byte *vb=v?(*e)->GetDirectBufferAddress(e,v):0;
+ jlong yc=(*e)->GetDirectBufferCapacity(e,y);
+ jlong uc=u?(*e)->GetDirectBufferCapacity(e,u):0;
+ jlong vc=v?(*e)->GetDirectBufferCapacity(e,v):0;
+ if(!yp||yc<=0||(u&&(!ub||!vb||uc<=0||vc<=0)))return -1;
+ return renderFrame(w,h,sensor,yp,yc,yr,ub,uc,ur,up,vb,vc,vr,vp);
 }

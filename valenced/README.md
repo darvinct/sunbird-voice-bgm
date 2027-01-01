@@ -1,19 +1,28 @@
-# Voice BGM untuk Valenced • 0.3.0
+# Voice BGM untuk Valenced • 0.3.1
 
 Versi uji coba Android ARM64, Android 9+ dengan AAudio Voice Communication. Plugin ini mengadaptasi mixer Voice BGM 0.6.0 dari commit a2e6ddf. UI Android dan adapter JNI dibuat khusus untuk Valenced. Sunbird tidak diperlukan.
 
 ## Pasang dan putar manual
 
-1. Unduh [Voice-BGM-Valenced-v0.3.0.zip](https://raw.githubusercontent.com/darvinct/sunbird-voice-bgm/main/valenced/Voice-BGM-Valenced-v0.3.0.zip) dan biarkan tetap berbentuk ZIP.
+1. Unduh [Voice-BGM-Valenced-v0.3.1.zip](https://raw.githubusercontent.com/darvinct/sunbird-voice-bgm/main/valenced/Voice-BGM-Valenced-v0.3.1.zip) dan biarkan tetap berbentuk ZIP.
 2. Di Discord, buka Settings → Valenced → Plugins → Advanced → Install from file. Pilih ZIP, tinjau lalu aktifkan. Plugin native menjalankan kode di dalam proses Discord. Hanya pasang paket yang kamu percaya.
 3. Tutup penuh Discord dan buka lagi sebelum masuk VC. Jika plugin lain juga mengubah jalur mic, nonaktifkan dulu.
 4. Ketuk tombol ♫ BGM. Geser tombol untuk memindahkan posisinya. Tekan + MP3 dan pilih satu MP3 lokal hingga 16 MiB, maksimal 8 menit. Tunggu sampai judul muncul.
 5. Masuk VC privat, cek status input di panel lalu tekan Putar. Jika input belum terdeteksi, coba sambungkan ulang VC. Gunakan headset untuk Dengar di HP. Minta teman memeriksa hasilnya.
 6. Tekan Stop sebelum pindah panggilan atau keluar VC. Menutup panel tidak menghentikan lagu. Setelah menonaktifkan atau memperbarui plugin, tutup penuh dan buka lagi Discord.
 
-## Kamera dan BGM di 0.3.0
+## Perbaikan C01 di 0.3.1
 
-Satu paket dengan ID Voice BGM yang sama. Pasang ZIP sebagai pembaruan tanpa mencopot versi lama. Tutup penuh Discord, lalu buka lagi. Kamera memerlukan Android 11+ ARM64 dan jalur NDK YUV yang cocok. Modul kamera dimuat saat memilih video pertama kali. Versi Sunbird tidak perlu dipasang.
+Jika kamera fisik terlihat, matikan kamera Discord terlebih dahulu. Perbarui ZIP di atas plugin lama, tutup penuh Discord dan buka lagi. Cek angka **0.3.1** di panel Kamera sebelum menguji. Aktifkan kamera virtual sebelum menyalakan kamera Discord dan tutup kedua lensa saat uji privat. Pastikan teman melihat klip yang dipilih.
+
+- 0.3.0 hanya mendukung pembaca YUV kamera NDK. 0.3.1 juga mencoba sesi Camera2 Java biasa dengan satu output. Tujuan kamera dialihkan ke pembaca terpisah. Plugin membuang gambar fisiknya tanpa membaca piksel dan menulis MP4 ke tujuan semula dalam format YUV atau melalui Canvas. BGM otomatis menunggu konfirmasi penulisan lokal.
+- Sesi Camera2 yang terdeteksi dengan beberapa output, mode khusus dan jalur Camera1 lama yang terdeteksi ditolak selama kamera virtual aktif. Pengaman ini hanya berlaku jika jalur terkait berhasil dipantau. Kamera tetap bisa tampil pada jalur lain. Jangan gunakan sebagai pelindung privasi.
+- Tombol **Cek jalur kamera** menampilkan status. C01 saat belum on cam itu normal. C01 saat on cam berarti aliran gambar belum terdeteksi. C08 berarti kamera NDK dibuka tanpa aliran YUV yang cocok. C09–C11 menandai jalur yang ditolak. C12 berarti pengiriman ke permukaan Camera2 gagal. C13–C14 berarti sesi atau gambar belum lengkap. C15 berarti Android melaporkan kamera tidak tersedia sementara plugin belum melihat MP4. Aplikasi lain juga bisa membuat kamera tidak tersedia.
+- Jika ada peringatan atau teman melihat kamera asli, segera matikan kamera. Catat kode beserta versi Discord dan Valenced. Konfirmasi lokal tidak menjamin gambar yang diterima teman. Pengujian 0.3.1 mencakup simulasi pengalihan tujuan, keluaran YUV dan RGBA, verifikasi batas memori, serta kontrol BGM. Perangkat fisik dan penerima Discord belum diuji.
+
+## Kamera dan BGM
+
+Satu paket dengan ID Voice BGM yang sama. Pasang ZIP sebagai pembaruan tanpa mencopot versi lama. Tutup penuh Discord, lalu buka lagi. Kamera memerlukan Android 11+ ARM64 dan jalur NDK YUV atau Camera2 yang cocok. Modul kamera dimuat saat memilih video pertama kali. Versi Sunbird tidak perlu dipasang.
 
 **Kamera fisik tetap menyala saat on cam. Kamera asli bisa terlihat** jika Discord menggunakan jalur lain atau plugin gagal. Tutup lensa depan dan belakang selama uji di VC privat. Beri tahu teman bahwa videonya rekaman dan minta mereka memastikan hasilnya. Penggantian juga bisa memengaruhi tampilan kamera lain di Discord. Matikan kamera Discord sebelum mematikan plugin, mengganti MP4, atau keluar VC.
 
@@ -27,7 +36,7 @@ Mode otomatis mengikuti video pengganti yang terbaca lengkap di perangkat dan me
 
 - **C01** wajar sebelum kamera dinyalakan. Jika tetap muncul saat on cam, matikan kamera. Jalur Discord mungkin tidak didukung.
 - **C02–C07** menandai masalah aliran gambar, GPU atau format. Matikan kamera Discord. Jika masalahnya pada decoder, coba MP4 H.264 720p lain. **K** diikuti angka berarti modul kamera gagal dimuat atau dipasang. BGM masih bisa dipakai terpisah.
-- Status YUV lengkap hanya memverifikasi penggantian lokal. Perangkat yang memakai jalur lain seperti kamera Java atau GPU belum didukung. Jangan mengandalkan plugin sebagai pelindung privasi.
+- Status YUV lengkap hanya memverifikasi penggantian lokal. Jalur GPU tertentu dan sesi khusus masih belum didukung. Jangan mengandalkan plugin sebagai pelindung privasi.
 
 Tes host mencakup batas input video, frame pertama, loop, rotasi, penggantian YUV, kegagalan modul, pemutaran manual dan otomatis, serta jeda ketika kamera berhenti. Integrasi Android, codec HP dan hasil di sisi penerima masih perlu diuji di perangkat fisik. Jalankan `python verify.py` untuk memeriksa paket dan `clang -O2 test-camera.c -ldl -pthread -o /tmp/test-camera && /tmp/test-camera` untuk tes dasar kamera di Linux.
 

@@ -31,8 +31,10 @@ with ZipFile(root/filename) as z:
         assert data[:5] == b'\x7fELF\x02' and struct.unpack_from('<H',data,18)[0] == 183
     assert sha256(z.read('libbgm-val.so')).hexdigest() == 'ea95c0c23b5f4f25a09cf4fd5fabda26491c7127bed9f20eee7052244e5b698a'
     assert b'vcam_append' in z.read('libvcam-val.so')
+    assert b'vcam_render' in z.read('libvcam-val.so')
+    assert b'Lid/darvinct/bgm/CameraRoute;' in ZipFile(BytesIO(z.read('plugin.jar'))).read('classes.dex')
     assert b'libvcam-val.so' in ZipFile(BytesIO(z.read('plugin.jar'))).read('classes.dex')
-    for method in ('boot','send','finishAudio','record','stage','cameraBoot','camera','appendVideo'):
+    for method in ('boot','send','finishAudio','record','stage','cameraBoot','camera','appendVideo','renderFrame'):
         assert method.encode() in ZipFile(BytesIO(z.read('audio.jar'))).read('classes.dex')
         assert ('Java_id_darvinct_bgm_NativeAudio_'+method).encode() in z.read('libvbgm.so')
 print('PASS ZIP, manifest, DEX, ARM64, mixer digest and JNI exports')
