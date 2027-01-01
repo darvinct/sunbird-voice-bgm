@@ -54,16 +54,25 @@ static int fd=-1,bytes;
 static _Atomic int running;
 static unsigned long worker;
 static int valid(int w,int h){return w>0&&h>0&&w<=1920&&h<=1920&&w*h<=PIX&&!(w%2||h%2);}
+typedef struct {int left,top,right,bottom;} Rect;
+static int (*cropRect)(P,Rect*);
 // Copy the decoder surface into packed I420. Never read physical camera pixels.
 static int unpack(P image,int slot,int *pw,int *ph){
  int w=0,h=0;
- if(width(image,&w)||height(image,&h)||!valid(w,h))return 0;
+ if(width(image,&w)||height(image,&h)||w<=0||h<=0||w>4096||h>4096)return 0;
+ Rect r={0,0,w,h};
+ if(cropRect&&cropRect(image,&r))r=(Rect){0,0,w,h};
+ if(r.left<0||r.top<0||r.right>w||r.bottom>h||r.right<=r.left||r.bottom<=r.top)return 0;
+ w=r.right-r.left;h=r.bottom-r.top;
+ if(!valid(w,h))return 0;
 
  U *dst=frames[slot];
  for(int k=0;k<3;k++){
   int a=k?w/2:w,b=k?h/2:h,rs=0,ps=0,n=0;U *src=0;
+  int x0=r.left>>!!k,y0=r.top>>!!k;
   if(row(image,k,&rs)||step(image,k,&ps)||plane(image,k,&src,&n)||!src||rs<=0||ps<=0||
-     (I)(b-1)*rs+(I)(a-1)*ps>=n)return 0;
+     (I)(y0+b-1)*rs+(I)(x0+a-1)*ps>=n)return 0;
+  src+=(I)y0*rs+(I)x0*ps;
   for(int y=0;y<b;y++){
    if(ps==1)memcpy(dst,src+(I)y*rs,a);
    else for(int x=0;x<a;x++)dst[x]=src[(I)y*rs+(I)x*ps];
@@ -103,35 +112,91 @@ static int correction(int w,int h){
  // Most front cameras have a 270-degree sensor. No change on upright buffers.
  return w>h?1:0;
 }
-static void scale(U *dst,int rs,int ps,int w,int h,const U *src,int a,int b,int chroma,int flip,int crop,int rot,int vertical){
- if(src&&!rot&&!flip&&ps==1&&a==w&&b==h){
-  for(int y=0;y<h;y++)memcpy(dst+(I)y*rs,src+(I)y*w,w);
+// Scale in display coordinates, after file rotation and before Discord's camera
+// correction. Fit is the default. Mode 2 targets a centered desktop tile.
+static _Atomic int sarW=1,sarH=1;
+static int outWidth,outHeight,viewW,viewH;
+typedef struct {int lo,hi,lw,hw,sum;} Span;
+// One pass per axis. Integrate the covered area when shrinking; interpolate
+// adjacent centers when enlarging. All workspaces are protected by guard.
+static Span spans[1920];
+static U scaled[1920*1920];
+static void axis(int count,int start,int length,int source){
+ for(int i=0;i<count;i++){
+  int j=i-start;
+  Span *s=spans+i;
+  if(j<0||j>=length){s->sum=0;continue;}
+  if(length<=source){
+   int l=j*source,r=l+source;
+   s->lo=l/length;s->hi=(r-1)/length;
+   s->lw=(s->lo+1)*length-l;s->hw=r-s->hi*length;s->sum=source;
+  }else{
+   I d=length*2,p=(2L*j+1)*source-length;
+   if(p<0)p=0;
+   s->lo=p/d;s->hi=s->lo+1<source?s->lo+1:s->lo;
+   s->hw=(int)(((p%d)*1024+d/2)/d);s->lw=1024-s->hw;s->sum=1024;
+  }
+ }
+}
+static inline U filter(const U *src,int stride,const Span *s,int unit,U black){
+ if(!s->sum)return black;
+ if(s->lo==s->hi)return src[s->lo*stride];
+ int value=src[s->lo*stride]*s->lw+src[s->hi*stride]*s->hw;
+ for(int i=s->lo+1;i<s->hi;i++)value+=src[i*stride]*unit;
+ return (value+s->sum/2)/s->sum;
+}
+static void scale(U *dst,int rs,int ps,int w,int h,const U *src,int a,int b,int chroma,int flip,int mode,int rot,int vertical){
+ const int rw=(rot&1)?b:a,rh=(rot&1)?a:b;
+ const int swidth=sarW,sheight=sarH;
+ const double aspect=(double)swidth/sheight;
+ double worldW=(rot&1)?b:a*aspect,worldH=(rot&1)?a*aspect:b;
+ double limitW=w,limitH=h;
+ if(mode==2||mode==3){
+  double ratio=mode==3?1.0:vertical?9.0/16:16.0/9;
+  if(w>h*ratio)limitW=h*ratio;else limitH=w/ratio;
+ }
+ double sx=limitW/worldW,sy=limitH/worldH;
+ double factor=mode==1?(sx>sy?sx:sy):(sx<sy?sx:sy);
+ int dw=(int)(worldW*factor+0.5),dh=(int)(worldH*factor+0.5);
+ if(dw<1)dw=1;
+ if(dh<1)dh=1;
+ int x0=(w-dw)/2,y0=(h-dh)/2;
+ if(!chroma){outWidth=vertical?h:w;outHeight=vertical?w:h;
+  int aw=dw>w?w:dw,ah=dh>h?h:dh;viewW=vertical?ah:aw;viewH=vertical?aw:ah;}
+ U black=chroma?128:16;
+ int strideX=1,strideY=a;
+ switch(rot){
+  case 1:src+=(b-1)*a;strideX=-a;strideY=1;break;
+  case 2:src+=a*b-1;strideX=-1;strideY=-a;break;
+  case 3:src+=a-1;strideX=a;strideY=-1;break;
+ }
+ if(flip){
+  if(vertical){src+=(rh-1)*strideY;strideY=-strideY;}
+  else{src+=(rw-1)*strideX;strideX=-strideX;}
+ }
+ if(rw==dw&&rh==dh&&dw==w&&dh==h){
+  for(int y=0;y<h;y++){
+   const U *row=src+y*strideY;
+   if(ps==1&&strideX==1)memcpy(dst+y*rs,row,w);
+   else for(int x=0;x<w;x++)dst[y*rs+x*ps]=row[x*strideX];
+  }
   return;
  }
- int rw=(rot&1)?b:a,rh=(rot&1)?a:b;
- double sx=(double)rw/w,sy=(double)rh/h;
- double d=(sx>sy)==crop?sy:sx;
- int map[1920];
- for(int x=0;x<w;x++){
-  double u=(x+.5-w*.5)*d+rw*.5;
-  map[x]=u<0||u>=rw?-1:flip&&!vertical?rw-1-(int)u:(int)u;
+ // Fill can exceed the output by a large factor for narrow videos.
+ // Use 64-bit coordinates for interpolation in very wide virtual images.
+ axis(w,x0,dw,rw);
+ for(int y=0;y<rh;y++){
+  const U *row=src+y*strideY;
+  U *line=scaled+y*w;
+  for(int x=0;x<w;x++)line[x]=filter(row,strideX,spans+x,dw,black);
  }
- U black=chroma?128:16;
+ axis(h,y0,dh,rh);
  for(int y=0;y<h;y++){
-  double v=(y+.5-h*.5)*d+rh*.5;
-  int j=v<0||v>=rh?-1:flip&&vertical?rh-1-(int)v:(int)v;
-  for(int x=0;x<w;x++){
-   int i=map[x];U value=black;
-   if(src&&i>=0&&j>=0){
-    switch(rot){
-     case 0:value=src[j*a+i];break;
-     case 1:value=src[(b-1-i)*a+j];break;
-     case 2:value=src[(b-1-j)*a+a-1-i];break;
-     case 3:value=src[i*a+a-1-j];break;
-    }
-   }
-   dst[(I)y*rs+x*ps]=value;
-  }
+  const Span *s=spans+y;
+  U *line=dst+y*rs;
+  if(!s->sum){for(int x=0;x<w;x++)line[x*ps]=black;continue;}
+  if(ps==1&&s->lo==s->hi){memcpy(line,scaled+s->lo*w,w);continue;}
+  for(int x=0;x<w;x++)line[x*ps]=filter(scaled+x,w,s,dh,black);
  }
 }
 // Match only a reader whose surface was submitted as an NDK camera output.
@@ -289,7 +354,10 @@ static int session(void){
  if(!fmt)goto done;
  err=3;
  if(!getInt(fmt,"width",&w)||!getInt(fmt,"height",&h)||!valid(w,h))goto done;
- int degrees=0;
+ int degrees=0,pw=1,ph=1;
+ if(!getInt(fmt,"sar-width",&pw)||!getInt(fmt,"sar-height",&ph)||
+    pw<=0||ph<=0||pw>65535||ph>65535||pw>16*ph||ph>16*pw)pw=ph=1;
+ enter();sarW=pw;sarH=ph;leave();
  if(setInt&&getInt(fmt,"rotation-degrees",&degrees)){
   // Apply file rotation once when rendering, instead of rotating the codec surface.
   setInt(fmt,"rotation-degrees",0);
@@ -401,7 +469,7 @@ static void reset(void){
  stop=1;
  if(running){pthread_join(worker,0);running=0;}
  if(fd>=0)close(fd);
- fd=-1;bytes=0;enter();ready=0;status=0;problem=0;replaced=seen=started=0;activeReader=0;initialW=initialH=current=0;matched=partial=0;leave();
+ fd=-1;bytes=0;enter();ready=0;status=0;problem=0;replaced=seen=started=0;activeReader=0;initialW=initialH=current=outWidth=outHeight=viewW=viewH=0;sarW=sarH=1;matched=partial=0;leave();
 }
 // Worker-only transfer. Complete short writes, reject overflows before touching the fd.
 EXPORT int vcam_append(const U*data,Z n){
@@ -483,13 +551,15 @@ static const char *command(const U*p,Z len){
  enter();
  if(p[1]=='1'&&(!ready||(status!=1&&status!=6))){leave();return "Video belum siap";}
  if(observed&&now()-observed<=1200000){leave();return "Matikan kamera Discord dulu";}
- javaVideo=ndkOpened=0;enabled=p[1]=='1';if(!enabled){seen=started=replaced=0;activeReader=0;problem=matched=partial=0;}leave();break;
+ outWidth=outHeight=viewW=viewH=0;javaVideo=ndkOpened=0;enabled=p[1]=='1';if(!enabled){seen=started=replaced=0;activeReader=0;problem=matched=partial=0;}leave();break;
  case 'A':
   if(len!=2||p[1]<'0'||p[1]>'4')return "Rotasi tidak valid";
   manualTurns=p[1]=='4'?-1:p[1]-'0';break;
  case 'M':mirror=len==2&&p[1]=='1';break;
  case 'L':loop=len==2&&p[1]=='1';break;
- case 'F':fill=len==2&&p[1]=='1';break;
+ case 'F':
+  if(len!=2||p[1]<'0'||p[1]>'3')return "Pilihan bingkai tidak valid";
+  fill=p[1]-'0';break;
  case 'X':reset();break;
  case 'B':reset();fd=memfd_create("vcam",1);if(fd<0)return "Memori video tidak tersedia";break;
  case 'D':{
@@ -526,6 +596,20 @@ static const char *command(const U*p,Z len){
  return "ok";
 }
 EXPORT void vcam(const U*p,Z n,Reply reply,P slot){
+ if(n==1&&*p=='Z'){
+  // Raw MP4 dimensions after metadata rotation, camera tile and active picture.
+  int dims[6];U info[30];
+  enter();int swap=videoTurns&1;
+  dims[0]=swap?initialH:initialW;dims[1]=swap?initialW:initialH;
+  int fresh=enabled&&seen&&now()-seen<=1200000;
+  dims[2]=fresh?outWidth:0;dims[3]=fresh?outHeight:0;
+  dims[4]=fresh?viewW:0;dims[5]=fresh?viewH:0;leave();
+  for(int i=0;i<6;i++){
+   for(int j=3;j>=0;j--){info[5*i+j]='0'+dims[i]%10;dims[i]/=10;}
+   info[5*i+4]=',';
+  }
+  reply(slot,info,29);return;
+ }
  const char *msg=command(p,n);reply(slot,(const U*)msg,strlen(msg));
 }
 EXPORT void sunbird_native_unload(void){
@@ -539,6 +623,7 @@ EXPORT int sunbird_native_init(const Api*a){
  #define GET(v,n) if(!(v=dlsym(m,#n)))return 3
  seekTo=dlsym(m,"AMediaExtractor_seekTo");flushCodec=dlsym(m,"AMediaCodec_flush");
  setInt=dlsym(m,"AMediaFormat_setInt32");
+ cropRect=dlsym(m,"AImage_getCropRect");
  GET(exNew,AMediaExtractor_new);GET(exDelete,AMediaExtractor_delete);
  GET(setFd,AMediaExtractor_setDataSourceFd);GET(tracks,AMediaExtractor_getTrackCount);
  GET(trackFormat,AMediaExtractor_getTrackFormat);GET(selectTrack,AMediaExtractor_selectTrack);

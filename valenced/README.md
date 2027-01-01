@@ -1,19 +1,36 @@
-# Voice BGM untuk Valenced • 0.3.1
+# Voice BGM untuk Valenced • 0.3.2
 
 Versi uji coba Android ARM64, Android 9+ dengan AAudio Voice Communication. Plugin ini mengadaptasi mixer Voice BGM 0.6.0 dari commit a2e6ddf. UI Android dan adapter JNI dibuat khusus untuk Valenced. Sunbird tidak diperlukan.
 
 ## Pasang dan putar manual
 
-1. Unduh [Voice-BGM-Valenced-v0.3.1.zip](https://raw.githubusercontent.com/darvinct/sunbird-voice-bgm/main/valenced/Voice-BGM-Valenced-v0.3.1.zip) dan biarkan tetap berbentuk ZIP.
+1. Unduh [Voice-BGM-Valenced-v0.3.2.zip](https://raw.githubusercontent.com/darvinct/sunbird-voice-bgm/main/valenced/Voice-BGM-Valenced-v0.3.2.zip) dan biarkan tetap berbentuk ZIP.
 2. Di Discord, buka Settings → Valenced → Plugins → Advanced → Install from file. Pilih ZIP, tinjau lalu aktifkan. Plugin native menjalankan kode di dalam proses Discord. Hanya pasang paket yang kamu percaya.
 3. Tutup penuh Discord dan buka lagi sebelum masuk VC. Jika plugin lain juga mengubah jalur mic, nonaktifkan dulu.
 4. Ketuk tombol ♫ BGM. Geser tombol untuk memindahkan posisinya. Tekan + MP3 dan pilih satu MP3 lokal hingga 16 MiB, maksimal 8 menit. Tunggu sampai judul muncul.
 5. Masuk VC privat, cek status input di panel lalu tekan Putar. Jika input belum terdeteksi, coba sambungkan ulang VC. Gunakan headset untuk Dengar di HP. Minta teman memeriksa hasilnya.
 6. Tekan Stop sebelum pindah panggilan atau keluar VC. Menutup panel tidak menghentikan lagu. Setelah menonaktifkan atau memperbarui plugin, tutup penuh dan buka lagi Discord.
 
+## Gambar utuh di 0.3.2
+
+Perbarui ZIP tanpa menghapus plugin lama, tutup penuh Discord dan buka lagi. Di **♫ BGM → Kamera**, pilih MP4 dan mulai dengan **Rasio asli** serta **Rotasi · Auto**. Pada pembaruan ini, pilihan Fill lama diabaikan agar klip pertama ditampilkan utuh. Ketuk tombol rasio untuk berganti mode saat video berjalan.
+
+| Mode | Kapan dipakai |
+| --- | --- |
+| Rasio asli | Menampilkan seluruh MP4 dengan ruang gambar terbesar yang muat di bingkai kamera. Tepi hitam muncul bila rasionya berbeda. |
+| Aman desktop | Jika teman melihat tepi video terpotong pada kotak 16:9, gambar ditempatkan utuh di area tengah 16:9. |
+| Aman kotak | Untuk tampilan yang memotong bagian tengah menjadi persegi. |
+| Fill (potong) | Memenuhi bingkai kamera dengan mengorbankan sebagian tepi. |
+
+**Aman desktop** dan **Aman kotak** bisa membuat gambar lebih kecil. Gunakan hanya jika tampilan penerima memang terpotong. Plugin tidak mengetahui bentuk kotak video di layar teman. Orientasi dan rasio konten MP4 tetap dipertahankan di ketiga mode utuh, termasuk video vertikal.
+
+Panel memperlihatkan ukuran MP4 setelah rotasi berkas, bingkai kamera lokal, dan area isi video dalam piksel. Misalnya, MP4 1920×1080 dapat mengisi 640×360 di bingkai 640×480. Untuk memperkecil gambar, plugin merata-ratakan area piksel sumber. Saat memperbesar, plugin menginterpolasi piksel terdekat. Plugin juga membaca area gambar aktif dari decoder dan rasio piksel sumber jika tersedia. Kualitas akhir di sisi teman masih bergantung pada ukuran yang diminta aplikasi, kompresi, jaringan, dan cara Discord menampilkan gambar.
+
+Uji pertama di VC privat dengan kedua lensa tertutup dan periksa hasil dari sisi teman. Hentikan kamera jika gambar asli muncul. Uji lokal mencakup 256 kombinasi rasio, rotasi dan mode bingkai, area decoder, rasio piksel nonpersegi serta perubahan pengaturan. Untuk mengulang tes di Linux, jalankan `clang -O2 test-fit.c -ldl -pthread -o /tmp/test-fit && /tmp/test-fit`. Hasil di perangkat Android dan klien desktop belum diuji langsung.
+
 ## Perbaikan C01 di 0.3.1
 
-Jika kamera fisik terlihat, matikan kamera Discord terlebih dahulu. Perbarui ZIP di atas plugin lama, tutup penuh Discord dan buka lagi. Cek angka **0.3.1** di panel Kamera sebelum menguji. Aktifkan kamera virtual sebelum menyalakan kamera Discord dan tutup kedua lensa saat uji privat. Pastikan teman melihat klip yang dipilih.
+Jika kamera fisik terlihat, matikan kamera Discord terlebih dahulu. Perbarui ZIP di atas plugin lama, tutup penuh Discord dan buka lagi. Cek angka **0.3.2** di panel Kamera sebelum menguji. Aktifkan kamera virtual sebelum menyalakan kamera Discord dan tutup kedua lensa saat uji privat. Pastikan teman melihat klip yang dipilih.
 
 - 0.3.0 hanya mendukung pembaca YUV kamera NDK. 0.3.1 juga mencoba sesi Camera2 Java biasa dengan satu output. Tujuan kamera dialihkan ke pembaca terpisah. Plugin membuang gambar fisiknya tanpa membaca piksel dan menulis MP4 ke tujuan semula dalam format YUV atau melalui Canvas. BGM otomatis menunggu konfirmasi penulisan lokal.
 - Sesi Camera2 yang terdeteksi dengan beberapa output, mode khusus dan jalur Camera1 lama yang terdeteksi ditolak selama kamera virtual aktif. Pengaman ini hanya berlaku jika jalur terkait berhasil dipantau. Kamera tetap bisa tampil pada jalur lain. Jangan gunakan sebagai pelindung privasi.
@@ -28,7 +45,7 @@ Satu paket dengan ID Voice BGM yang sama. Pasang ZIP sebagai pembaruan tanpa men
 
 1. Saat kamera Discord mati, buka **♫ BGM**. Pilih MP3 dari koleksi atau tekan **+ MP3**. Untuk mode otomatis, biarkan lagu dijeda.
 2. Masuk ke **Kamera → Pilih MP4**. Gunakan video lokal maksimal 16 MiB dengan dimensi genap hingga 1920 × 1080 atau 1080 × 1920. Coba H.264 720p dulu. Tunggu **Video siap**, lalu ketuk **Aktifkan kamera virtual**.
-3. Loop aktif sejak awal. Pilih Mirror, Fit untuk gambar utuh, Fill untuk memenuhi layar, atau ketuk Rotasi untuk beralih dari Auto ke 0°, 90°, 180°, 270°.
+3. Loop aktif sejak awal. Pilih Mirror, Rasio asli untuk gambar utuh, Fill untuk memenuhi layar, atau ketuk Rotasi untuk beralih dari Auto ke 0°, 90°, 180°, 270°.
 4. Aktifkan **BGM otomatis** jika diinginkan. Kembali ke VC, aktifkan mic dan nyalakan kamera Discord. Panel boleh ditutup. Masuk lagi ke Kamera untuk membaca status. **Cek jalur kamera** menampilkan detail.
 5. Matikan kamera Discord. Lagu yang dimulai otomatis dijeda saat aliran kamera berhenti terdeteksi, biasanya dalam 1–2 detik. Lagu yang diputar manual tetap berjalan. Gunakan **Stop** untuk memutus mode otomatis dan menghentikan lagu sebelum pindah panggilan. Setelah kamera Discord mati, nonaktifkan kamera virtual dan tekan **Lepas video** jika sudah selesai.
 
