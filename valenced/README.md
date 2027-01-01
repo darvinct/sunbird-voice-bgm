@@ -1,15 +1,23 @@
-# Voice BGM untuk Valenced • 0.1.3
+# Voice BGM untuk Valenced • 0.2.0
 
 Versi uji coba Android ARM64, Android 9+ dengan AAudio Voice Communication. Plugin ini mengadaptasi mixer Voice BGM 0.6.0 dari commit a2e6ddf. UI Android dan adapter JNI dibuat khusus untuk Valenced. Sunbird tidak diperlukan.
 
 ## Pasang
 
-1. Unduh [Voice-BGM-Valenced-v0.1.3.zip](https://raw.githubusercontent.com/darvinct/sunbird-voice-bgm/main/valenced/Voice-BGM-Valenced-v0.1.3.zip) dan biarkan tetap berbentuk ZIP.
+1. Unduh [Voice-BGM-Valenced-v0.2.0.zip](https://raw.githubusercontent.com/darvinct/sunbird-voice-bgm/main/valenced/Voice-BGM-Valenced-v0.2.0.zip) dan biarkan tetap berbentuk ZIP.
 2. Di Discord, buka Settings → Valenced → Plugins → Advanced → Install from file. Pilih ZIP, tinjau lalu aktifkan. Plugin native menjalankan kode di dalam proses Discord. Hanya pasang paket yang kamu percaya.
 3. Tutup penuh Discord dan buka lagi sebelum masuk VC. Jika plugin lain juga mengubah jalur mic, nonaktifkan dulu.
 4. Ketuk tombol ♫ BGM. Geser tombol untuk memindahkan posisinya. Tekan + MP3 dan pilih satu MP3 lokal hingga 16 MiB, maksimal 8 menit. Tunggu sampai judul muncul.
 5. Masuk VC privat, cek status input di panel lalu tekan Putar. Jika input belum terdeteksi, coba sambungkan ulang VC. Gunakan headset untuk Dengar di HP. Minta teman memeriksa hasilnya.
 6. Tekan Stop sebelum pindah panggilan atau keluar VC. Menutup panel tidak menghentikan lagu. Setelah menonaktifkan atau memperbarui plugin, tutup penuh dan buka lagi Discord.
+
+## Transisi dan pemutar 0.2.0
+
+- Ketuk Crossfade untuk memilih durasi 1, 2, 3 detik atau mati. Setelan awal 2 detik. Saat lagu berjalan, tekan Next, Prev atau pilih lagu tersimpan. Lagu lama tetap diputar selama lagu baru dimuat. Saat lagu siap, volume kedua lagu berubah bertahap, termasuk saat mendengar di HP. Jika impor gagal, lagu lama tetap tersedia.
+- Lanjut otomatis mati saat pertama dipasang. Aktifkan untuk melanjutkan sesuai urutan alfabet di Daftar lagu hingga lagu terakhir. Ulangi lagu ini mendapat prioritas. Panel boleh ditutup. Untuk menghentikan BGM, tekan Stop.
+- Menyiapkan lagu otomatis dimulai menjelang akhir lagu. Transisi memendek jika sisa waktunya kurang atau klip berikutnya pendek. Lagu sangat singkat, pemuatan lambat atau aplikasi yang dibatasi Android bisa menyebabkan transisi terlewat. Dua lagu 8 menit pada 48 kHz dapat memakai sekitar 88 MiB RAM untuk sampel PCM, di luar data MP3 dan memori Discord.
+- Panel gelap muncul dari bawah, judul dibatasi dua baris, dan posisi lagu diperbarui mengikuti animasi layar. Tombol Putar berubah menjadi Jeda selama pemutaran. Geser posisi untuk melompat dan melepas transisi aktif.
+- Pasang ZIP di atas versi sebelumnya untuk mempertahankan koleksi, lalu tutup penuh dan buka ulang Discord. Dukungan jalur mic sama seperti 0.1.3.
 
 ## Kontrol
 
@@ -37,6 +45,7 @@ Kompilasi Java menggunakan deklarasi subset API Valenced sesuai tanda tangan Kot
 
 Ambil minimp3.h dari [lieff/minimp3](https://github.com/lieff/minimp3/tree/928adbca79502dbeb4cd6dc8194c31c36228e221) sebelum build mixer dan tes C.
 
+    clang -O2 test-fade.c -ldl -o test-fade && ./test-fade
     clang -O2 test-input.c -ldl -o test-input && ./test-input
     aarch64-linux-android28-clang -shared -fPIC -O2 -fvisibility=hidden -Wl,--version-script=mixer.map -Wl,-z,max-page-size=16384 mixer.c -ldl -o libbgm-val.so
     aarch64-linux-android28-clang -shared -fPIC -O2 -fvisibility=hidden -Wl,--version-script=exports.map -Wl,-z,max-page-size=16384 bridge.c -ldl -o libvbgm.so
@@ -59,6 +68,6 @@ Pasang ZIP sebagai pembaruan tanpa mencopot versi lama agar koleksi tetap ada. M
 - BGM … berarti modul sedang dimuat. Ketuk BGM ! untuk melihat kesalahan terakhir. Keluar dari VC dan tekan Coba lagi jika gagal. Percobaan ulang hanya untuk kegagalan inisialisasi.
 - M01 menunjukkan kegagalan memuat atau menyiapkan modul. M2–M4 menunjukkan masalah AAudio. M11–M12 terkait ShadowHook dan M13–M14 terkait pustaka mixer.
 - Jika panel menyebut Mixer siap tetapi input belum terdeteksi, pastikan mic aktif dan masuk ulang VC. Input selain AAudio komunikasi belum didukung.
-- Jeda dan Stop tetap menerima perintah selama ganti lagu. Jika impor gagal setelah mixer direset, plugin mencoba memuat ulang salinan sebelumnya dalam keadaan dijeda.
+- Jeda dan Stop tetap menerima perintah selama ganti lagu. Mulai versi 0.2.0 pemutaran lama dapat terus berjalan selama impor.
 
 Tes simulasi host mencakup percobaan ulang, pemulihan tombol, perubahan batas layar, pembatalan pemutaran dan impor gagal. Tes ini memakai pengganti komponen Android. Belum ada verifikasi di HP.

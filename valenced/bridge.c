@@ -115,3 +115,13 @@ JNIEXPORT void JNICALL Java_id_darvinct_bgm_NativeAudio_record(JNIEnv*e,jobject 
  recordPcm(session,(Byte*)base+(Z)offset*unit,frames,rate,ch,format);
  (*e)->ReleasePrimitiveArrayCritical(e,data,base,0);
 }
+
+// Called by one worker so decoding and filesystem I/O never hold the Java
+// control monitor. Only the four staging commands may use this entry point.
+JNIEXPORT jstring JNICALL Java_id_darvinct_bgm_NativeAudio_stage(JNIEnv *e,jobject c,jstring arg){
+ jchar cmd=0;
+ if(!(*e)->GetStringLength(e,arg))return 0;
+ (*e)->GetStringRegion(e,arg,0,1,&cmd);
+ if(cmd!='D'&&cmd!='F'&&cmd!='K'&&cmd!='R')return 0;
+ return Java_id_darvinct_bgm_NativeAudio_send(e,c,arg);
+}

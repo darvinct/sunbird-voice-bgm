@@ -30,7 +30,12 @@ static void unlock(void){busy=0;}
 #define MAX (16*1024*1024)
 #define SAMPLES (48000*480)
 static Byte raw[MAX];
-static short pcm[SAMPLES];
+// Exactly one worker writes the spare deck. Only the audio thread reads
+// the outgoing deck while blending. A swap moves pointers, never PCM data.
+static short banks[2][SAMPLES],*pcm=banks[0],*spare=banks[1];
+static int prepared,preparedHz,staging,queued,changed,fadeSecs=2;
+static double oldAt,blend=1,blendRate;
+static int oldLength,oldHz;
 static mp3dec_t dec;
 static int used,offset,total,hz,playing,volume=15,repeat;
 static double cursor;
@@ -82,7 +87,7 @@ static int equalFile(int fd){
  return read(fd,part,1)==0;
 }
 static const char* saveTrack(char key[17]){
- if(!prefix||!used||!total||offset!=used)return "Penyimpanan belum siap";
+ if(!prefix||!used||!prepared||offset!=used)return "Penyimpanan belum siap";
  char path[4096],tmp[4096];
  trackKey(key,raw,used);keyPath(path,(const Byte*)key,16);
  mkdir(folder,0700);
@@ -109,7 +114,7 @@ static const char* trackFile(const Byte*p,Z n){
  char path[4096],key[17];
  if(!keyPath(path,p+1,n-1))return "ID lagu tidak valid";
  if(*p=='X')return unlink(path)==0?"ok":"Salinan tidak bisa dihapus";
- if(playing||total||used)return "Mixer belum siap";
+ if(!staging||used)return "Mixer belum siap";
  int fd=open(path,0);
  if(fd<0)return "Salinan lokal hilang";
  int pos=0;
@@ -193,6 +198,30 @@ static int openOutput(void){
  return 1;
 }
 
+static float sample(const short *data,int len,double pos){
+ int j=(int)pos;
+ float v=data[j];
+ return v+(data[j+1<len?j+1:j]-v)*(pos-j);
+}
+// The transition length is limited by both clips. A smoothstep curve has
+// zero slope at both ends and complementary gains sum to one.
+static void swapDeck(int resume){
+ double seconds=fadeSecs;
+ if(hz&&seconds>(total-cursor)/hz)seconds=(total-cursor)/hz;
+ if(seconds>0.5*prepared/preparedHz)seconds=0.5*prepared/preparedHz;
+ blend=1;
+ if(resume&&playing&&seconds>0&&hz){
+  oldAt=cursor;oldLength=total;oldHz=hz;blend=0;blendRate=1/seconds;
+ }
+ short *tmp=pcm;pcm=spare;spare=tmp;
+ total=prepared;hz=preparedHz;cursor=0;
+ prepared=preparedHz=queued=staging=canContinue=0;
+ playing=resume;
+ if(!resume)flushMusic();
+}
+static void interruptPlayback(void){
+ playing=canContinue=queued=0;blend=1;flushMusic();
+}
 static void mixPcm(void *s,void *out,int n,int r,int ch,int fmt,int java){
  if(!active||!s||!out||n<=0||n>32768)return;
  if(r<8000||r>192000||ch<1||ch>2||(fmt!=1&&fmt!=2)){badFormat=now();return;}
@@ -204,13 +233,21 @@ static void mixPcm(void *s,void *out,int n,int r,int ch,int fmt,int java){
   isJava=java;
   canContinue=0;
   if(playing)pausedByInput=1;
-  stream=s;playing=0;flushMusic();
+  stream=s;interruptPlayback();
  }else if(t-last>=FRESH_MS)flushMusic();
  last=t;
  for(int i=0;playing&&i<n;i++){
-  if(cursor>=total){cursor=0;if(!repeat){playing=0;break;}}
-  int j=(int)cursor;
-  float x=pcm[j]+(pcm[j+1<total?j+1:j]-pcm[j])*(cursor-j);
+  if(queued&&!repeat&&total-cursor<=fadeSecs*hz){
+   swapDeck(1);changed=1;
+  }
+  if(cursor>=total){cursor=0;blend=1;if(!repeat){playing=0;break;}}
+  float x=sample(pcm,total,cursor);
+  if(blend<1&&oldAt<oldLength){
+   float u=(float)blend;u=u*u*(3-2*u);
+   x=sample(spare,oldLength,oldAt)*(1-u)+x*u;
+   oldAt+=(double)oldHz/r;blend+=blendRate/r;
+   if(oldAt>=oldLength)blend=1;
+  }
   if(listen)enqueue(x,r);
   x=(x*volume)/100.0f;
   for(int c=0;c<ch;c++){
@@ -271,7 +308,7 @@ EXPORT int sunbird_native_init(const Api*a){
 }
 EXPORT void sunbird_native_unload(void){
  active=0;closeOutput();while(!lock()){}
- canContinue=0;
+ interruptPlayback();changed=staging=prepared=preparedHz=0;
  flushMusic();playing=total=used=offset=hz=0;cursor=last=0;stream=0;lastAA=otherInput=badFormat=pausedByInput=callbackSet=isJava=0;unlock();
 }
 static const char* decode(void){
@@ -281,20 +318,30 @@ static const char* decode(void){
   if(info.frame_bytes<=0){offset=used;break;}
   offset+=info.frame_bytes;
   if(!n)continue;
-  if((hz&&hz!=info.hz)||info.hz<8000||info.hz>48000||info.channels<1||info.channels>2||total+n>info.hz*480){
-   total=0;return "MP3 berubah format atau lebih dari 8 menit";}
-  hz=info.hz;
-  for(int j=0;j<n;j++)pcm[total++]=info.channels==1?buf[j]:(buf[2*j]+buf[2*j+1])/2;
+  if((preparedHz&&preparedHz!=info.hz)||info.hz<8000||info.hz>48000||info.channels<1||info.channels>2||prepared+n>info.hz*480){
+   prepared=0;return "MP3 berubah format atau lebih dari 8 menit";}
+  preparedHz=info.hz;
+  for(int j=0;j<n;j++)spare[prepared++]=info.channels==1?buf[j]:(buf[2*j]+buf[2*j+1])/2;
  }
  if(offset<used)return "more";
- return total?"ok":"MP3 tidak terbaca";
+ return prepared?"ok":"MP3 tidak terbaca";
 }
 static int hex(Byte b){return b>='0'&&b<='9'?b-48:b>='a'&&b<='f'?b-87:-1;}
+static const char* prepare(const Byte*p,Z len){
+ switch(*p){
+ case 'D':
+  if(!staging)return "Belum siap";
+  if((len-1)%2||(len-1)/2>MAX-used)return "File terlalu besar";
+  for(Z i=1;i<len;i+=2){int a=hex(p[i]),b=hex(p[i+1]);if(a<0||b<0)return "Data salah";raw[used++]=a*16+b;}break;
+ case 'F':return staging?decode():"Belum siap";
+ }
+ return "ok";
+}
 static const char* command(const Byte*p,Z len){
  if(!len)return "Data kosong";
  long t=now();
  int live=stream&&t-last<FRESH_MS;
- if(playing&&t-last>=GRACE_MS){playing=0;pausedByInput=1;flushMusic();}
+ if(playing&&t-last>=GRACE_MS){interruptPlayback();pausedByInput=1;}
  if(p[0]=='B'||p[0]=='H'||p[0]=='S')pausedByInput=0;
  switch(p[0]){
  case 'M':listen=len==2&&p[1]=='1';flushMusic();break;
@@ -303,13 +350,28 @@ static const char* command(const Byte*p,Z len){
   if(pausedByInput)return "paused";
   if(!live)flushMusic();
   return playing||(listen&&take!=put)?"on":"off";
- case 'B':canContinue=playing&&live;flushMusic();playing=total=used=offset=hz=0;cursor=0;mp3dec_init(&dec);break;
- case 'D':
-  if((len-1)%2||(len-1)/2>MAX-used)return "File terlalu besar";
-  for(Z i=1;i<len;i+=2){int a=hex(p[i]),b=hex(p[i+1]);if(a<0||b<0)return "Data salah";raw[used++]=a*16+b;}break;
- case 'F':return decode();
+ case 'B':
+  if(queued||changed)return "Antrean belum sinkron";
+  if(blend<1&&playing&&live){
+   if(len==1&&blendRate<12.5)blendRate=12.5;
+   return "fade";
+  }
+  blend=1;
+  canContinue=playing&&live;staging=1;
+  prepared=preparedHz=used=offset=0;mp3dec_init(&dec);break;
+ case 'Z':interruptPlayback();total=hz=0;cursor=0;changed=staging=0;break;
+ case 'C':case 'Y':
+  if(*p=='C')queued=0;
+  if(changed){changed=0;return "changed";}
+  return queued?"queued":"none";
+ case 'W':
+  if(len!=2||p[1]<'0'||p[1]>'3')return "Durasi tidak valid";
+  fadeSecs=p[1]-'0';break;
+ case 'U':
+  if(!staging||!prepared||offset!=used||!canContinue||!playing||!live||repeat)return "skip";
+  staging=0;queued=1;return "queued";
  case 'J':{
-  if(!total||!hz||offset<used)return "Pilih MP3 dulu";
+  if(!total||!hz)return "Pilih MP3 dulu";
   if(len<2||len>7)return "Posisi tidak valid";
   long ms=0;
   for(Z i=1;i<len;i++){
@@ -317,7 +379,7 @@ static const char* command(const Byte*p,Z len){
    ms=ms*10+p[i]-'0';
   }
   long frame=ms*hz/1000;
-  cursor=frame>=total?total-1:frame;
+  cursor=frame>=total?total-1:frame;blend=1;
   flushMusic();break;
  }
  case 'V':{
@@ -330,19 +392,20 @@ static const char* command(const Byte*p,Z len){
   if(pct>100)return "Volume di atas 100%";
   volume=pct;break;
  }
- case 'L':repeat=len==2&&p[1]=='1';break;
+ case 'L':repeat=len==2&&p[1]=='1';if(repeat)queued=0;break;
  case 'N':
-  if(!canContinue||!live){canContinue=0;return "Siap";}
-  // fall through
+  if(!staging||!prepared||offset!=used)return "Lagu belum siap";
+  swapDeck(canContinue&&live);
+  return playing?"BGM berjalan":"Siap";
  case 'P':
   canContinue=0;
-  if(!total||offset<used)return "Pilih MP3 dulu";
+  if(!total)return "Pilih MP3 dulu";
   if(!live)return "waiting";
   pausedByInput=0;
   if(!playing)flushMusic();
   playing=1;return "BGM berjalan";
- case 'H':canContinue=0;flushMusic();playing=0;return "Dijeda";
- case 'S':canContinue=0;flushMusic();playing=0;cursor=0;return "Berhenti";
+ case 'H':queued=0;canContinue=0;flushMusic();playing=0;return "Dijeda";
+ case 'S':interruptPlayback();cursor=0;return "Berhenti";
  case 'I':
   if(live)return isJava?"AudioRecord":"AAudio";
   return !callbackInstalled?"A03 • callback tidak terpasang":!readInstalled?"A03 • read tidak terpasang":callbackSet?"A01 • callback terdaftar, mic belum aktif":"A01 • belum ada frame mic";
@@ -351,6 +414,11 @@ static const char* command(const Byte*p,Z len){
  return "ok";
 }
 EXPORT void bgm(const Byte*p,Z len,Reply reply,void*slot){
+ // D/F are serialized on the loader worker. They access only staging
+ // memory, so neither file conversion nor MP3 decoding holds the audio lock.
+ if(len&&(*p=='D'||*p=='F')){
+  const char *msg=prepare(p,len);reply(slot,(const Byte*)msg,strlen(msg));return;
+ }
  if(len&&(p[0]=='K'||p[0]=='R'||p[0]=='X')){
   char key[17];
   const char *result=p[0]=='K'?saveTrack(key):trackFile(p,len);
@@ -359,7 +427,7 @@ EXPORT void bgm(const Byte*p,Z len,Reply reply,void*slot){
  while(!lock()){}
  // Snapshot under the same lock as mixing. No allocation on the audio thread.
  if(len==1&&p[0]=='Q'){
-  int valid=total>0&&hz>0&&offset==used;
+  int valid=total>0&&hz>0;
   long elapsed=valid?(long)(cursor*1000/hz):0;
   long duration=valid?((long)total*1000+hz-1)/hz:0;
   int live=stream&&now()-last<FRESH_MS,playingNow=playing;
@@ -371,7 +439,7 @@ EXPORT void bgm(const Byte*p,Z len,Reply reply,void*slot){
  }
  const char*msg=command(p,len);
  int want=listen&&(playing||take!=put);
- int manage=len&&(p[0]=='P'||p[0]=='N'||p[0]=='M'||p[0]=='B'||p[0]=='S'||p[0]=='H'||p[0]=='T');
+ int manage=len&&(p[0]=='P'||p[0]=='N'||p[0]=='M'||p[0]=='Z'||p[0]=='S'||p[0]=='H'||p[0]=='T');
  unlock();
  if(manage){
   if(!want)closeOutput();

@@ -21,6 +21,7 @@ public final class Player implements Application.ActivityLifecycleCallbacks {
     public interface Audio {
         int boot(String hooks,String audio,String directory);
         String send(String command);
+        String stage(String command);
         void record(Object data,int unit,int offset,int count,int session,int rate,int channels,int format);
         void finishAudio();
     }
@@ -76,7 +77,10 @@ public final class Player implements Application.ActivityLifecycleCallbacks {
         String extra=recordAt==0||System.nanoTime()-recordAt<1500000000L?recordStatus:"AudioRecord terhenti";
         return send("?")+" • "+extra;
     }
-    private String send(String command){return engine.send(command);}
+    private String send(String command){
+        // Stream data, saves and decode are confined to the loader worker.
+        return "DFKR".indexOf(command.charAt(0))>=0?engine.stage(command):engine.send(command);
+    }
     private int loadEngine(File dir) throws Exception {
         if(engine==null){
             File jar=new File(dir,"audio.jar");
@@ -101,14 +105,20 @@ public final class Player implements Application.ActivityLifecycleCallbacks {
     private File moduleDir;
     private volatile boolean nativeStarted;
     private final Object playback=new Object();
-    private boolean cancelled;
+    private volatile boolean cancelled;
+    private boolean preparingNext,autoFailed;
+    private String queuedKey="",shownKey=null;
+    private Button transport;
+    private long syncTime;
+    private int syncPosition,syncDuration,lastSecond=-1;
+    private boolean animateProgress;
     private AlertDialog diagnostics;
     private File store;
     private Activity activity;
     private Application app;
     private Class<?> launcher;
     private Button dock;
-    private AlertDialog panel;
+    private Dialog panel;
     private TextView title,state,time;
     private SeekBar position;
     private boolean dragging;
@@ -174,6 +184,7 @@ public final class Player implements Application.ActivityLifecycleCallbacks {
             nativeStarted=true;
             send("V"+number("vc",15,100));send("G"+(char)(35+number("hp",25,80)));
             send(flag("loop")?"L1":"L0");send(flag("monitor")?"M1":"M0");
+            send("W"+number("fade",2,3));
             installRecord();
             ready=true;
         }catch(Throwable e){
@@ -279,6 +290,7 @@ public final class Player implements Application.ActivityLifecycleCallbacks {
     }
     private void detach(){
         main.removeCallbacks(tick);unpick();
+        stopProgress();
         if(panel!=null)panel.dismiss();
         if(diagnostics!=null){diagnostics.dismiss();diagnostics=null;}
         if(dock!=null&&dock.getParent() instanceof ViewGroup)((ViewGroup)dock.getParent()).removeView(dock);
@@ -325,14 +337,26 @@ public final class Player implements Application.ActivityLifecycleCallbacks {
         Collections.sort(keys,(a,b)->prefs.getProperty(name(a),"").compareToIgnoreCase(prefs.getProperty(name(b),"")));
         return keys;
     }
-    private void load(String key,Uri uri){
+    private void queueStatus(boolean cancel){
+        if(queuedKey.isEmpty())return;
+        String state=send(cancel?"C":"Y");
+        if("changed".equals(state)){
+            loaded=queuedKey;autoFailed=false;
+            prefs.setProperty("last",loaded);persist();
+        }
+        if(!"queued".equals(state))queuedKey="";
+    }
+    private void load(String key,Uri uri){load(key,uri,false);}
+    private void load(String key,Uri uri,boolean automatic){
         if(dead||busy||!ready)return;
+        queueStatus(true);
         final String previous=loaded;
+        preparingNext=automatic;
         synchronized(playback){cancelled=false;busy=true;}
         final ContentResolver resolver=uri==null?null:app.getContentResolver();
         submit(()->{
             String chosen=key;
-            boolean reset=false;
+            boolean accepted=false;
             try{
                 String label="Track.mp3";
                 if(uri!=null){
@@ -343,53 +367,66 @@ public final class Player implements Application.ActivityLifecycleCallbacks {
                     if(!label.toLowerCase(Locale.ROOT).endsWith(".mp3"))throw new IOException("Pilih MP3");
                 }
                 if(dead)return;
-                send("B");reset=true;
+                String begin;
+                do{
+                    if(dead||cancelled)return;
+                    begin=send(automatic?"BA":"B");
+                    if(begin.equals("fade"))Thread.sleep(12);
+                }while(begin.equals("fade"));
+                check(begin);
                 if(uri==null)check(send("R"+key));
                 else try(InputStream in=resolver.openInputStream(uri)){
                     if(in==null)throw new IOException("File tidak terbaca");
                     byte[] b=new byte[16384];char[] hex="0123456789abcdef".toCharArray();
                     char[] cmd=new char[32769];cmd[0]='D';int n,total=0;
-                    while(!dead&&(n=in.read(b))!=-1){
+                    while(!dead&&!cancelled&&(n=in.read(b))!=-1){
                         total+=n;if(total>16777216)throw new IOException("Maksimal 16 MiB");
                         for(int i=0;i<n;i++){int x=b[i]&255;cmd[1+i*2]=hex[x>>4];cmd[2+i*2]=hex[x&15];}
                         check(send(new String(cmd,0,1+n*2)));
                     }
                 }
                 String status;
-                do{if(dead)return;status=send("F");}while("more".equals(status));
+                do{if(dead||cancelled)return;status=send("F");}while("more".equals(status));
                 check(status);
                 if(uri!=null){
                     chosen=send("K");
                     if(!chosen.matches("[a-f0-9]{16}"))throw new IOException(chosen);
                     prefs.setProperty(name(chosen),label);
                 }
-                prefs.setProperty("last",chosen);save();
-                String result;
-                synchronized(playback){result=dead||cancelled?"Siap":send("N");}
-                if(!result.equals("Siap"))message(result);
-            }catch(Exception e){
-                chosen=previous;
-                if(reset&&!dead){
-                    send("B");chosen="";
-                    // Restore the previous selection paused. Never resume after an import error.
-                    if(!previous.isEmpty()&&"ok".equals(send("R"+previous))){
-                        String result;
-                        do{if(dead)return;result=send("F");}while("more".equals(result));
-                        if("ok".equals(result))chosen=previous;
-                        else send("B");
+                synchronized(playback){
+                    if(dead||cancelled)return;
+                    if(automatic){
+                        if(!flag("auto")||flag("loop"))return;
+                        accepted="queued".equals(send("U"));
+                    }else{
+                        String result=send("N");
+                        if(!result.equals("Siap")&&!result.equals("BGM berjalan"))throw new IOException(result);
+                        accepted=true;
                     }
                 }
+                if(accepted&&!automatic){prefs.setProperty("last",chosen);save();}
+            }catch(Exception e){
                 message("Gagal • "+e.getMessage());
-            }
-            finally{
-                String done=chosen;
-                main.post(()->{loaded=done;busy=false;});
+            }finally{
+                final String done=chosen;final boolean ok=accepted;
+                main.post(()->{
+                    if(dead)return;
+                    busy=preparingNext=false;
+                    if(automatic){
+                        if(ok){queuedKey=done;queueStatus(!flag("auto")||flag("loop"));}
+                        else autoFailed=!cancelled;
+                    }else{
+                        loaded=ok?done:previous;autoFailed=false;
+                    }
+                    if(activity!=null){main.removeCallbacks(tick);main.post(tick);}
+                });
             }
         });
     }
     private static void check(String result)throws IOException{if(!result.equals("ok"))throw new IOException(result);}
     private void skip(int delta){
         List<String> keys=tracks();if(keys.isEmpty()){pick();return;}
+        queueStatus(false);
         int i=keys.indexOf(loaded);
         load(keys.get(i<0?0:(i+keys.size()+delta)%keys.size()),null);
     }
@@ -403,73 +440,170 @@ public final class Player implements Application.ActivityLifecycleCallbacks {
             new AlertDialog.Builder(activity).setTitle(titles[i]).setPositiveButton("Pilih",(a,b)->load(key,null))
              .setNegativeButton("Hapus salinan",(a,b)->{
                 if(dead||busy)return;
+                queueStatus(true);
                 String r=send("X"+key);if(!"ok".equals(r)){message(r);return;}
-                if(key.equals(loaded)){send("B");loaded="";}
+                if(key.equals(loaded)){send("Z");loaded="";}
                 prefs.remove(name(key));persist();
              }).show();
         }).show();
     }
     private static String clock(int ms){return String.format(Locale.ROOT,"%d:%02d",ms/60000,(ms/1000)%60);}
+    private void scheduleNext(int at,int duration,boolean playing){
+        if(!playing||busy||autoFailed||!queuedKey.isEmpty()||!flag("auto")||flag("loop")||
+            duration<=0||duration-at>10000||at<Math.min(300,duration/5))return;
+        List<String> keys=tracks();int i=keys.indexOf(loaded);
+        if(i>=0&&i+1<keys.size())load(keys.get(i+1),null,true);
+        else autoFailed=true;
+    }
+    private static void updateText(TextView v,String value){
+        if(!value.contentEquals(v.getText()))v.setText(value);
+    }
+    private void drawTime(int at){
+        position.setProgress(at);
+        if(lastSecond!=at/1000){
+            lastSecond=at/1000;
+            time.setText(clock(at)+"  /  "+clock(syncDuration));
+        }
+    }
+    private final Runnable progress=new Runnable(){
+        public void run(){
+            if(!animateProgress||dragging||dead||position==null||panel==null||!panel.isShowing())return;
+            long delta=android.os.SystemClock.uptimeMillis()-syncTime;
+            drawTime(Math.min(syncDuration,syncPosition+(int)Math.min(350,delta)));
+            if(delta<350)position.postOnAnimation(this);
+        }
+    };
+    private void stopProgress(){
+        animateProgress=false;
+        if(position!=null)position.removeCallbacks(progress);
+    }
     private final Runnable tick=new Runnable(){
         public void run(){
             if(dead||destroyed(activity))return;
             if(dock==null||dock.getParent()==null||dock.getRootView()!=activity.getWindow().getDecorView()){attach(activity);return;}
             refreshDock();
             boolean visible=panel!=null&&panel.isShowing();
-            if(ready&&!busy){
+            boolean auto=flag("auto")&&!flag("loop");
+            if(ready){
+                queueStatus(false);
                 String t=send("T");
                 if("disconnected".equals(t))message("Output HP terputus");
-                if(visible){
+                if(visible||auto){
                     String[] q=send("Q").split(",");
-                    if(q.length!=3||!q[0].matches("[0-9]{6}")||!q[1].matches("[0-9]{6}")){
-                        state.setText("Status mixer tidak tersedia");main.postDelayed(this,1000);return;
+                    if(q.length!=3||q[0].length()!=6||q[1].length()!=6){
+                        if(visible)updateText(state,"Status mixer tidak tersedia");
+                        main.postDelayed(this,1000);return;
                     }
                     int at=Integer.parseInt(q[0]),duration=Integer.parseInt(q[1]);
-                    if(!dragging){
-                        position.setMax(Math.max(1,duration));position.setProgress(at);
-                        time.setText(clock(at)+" / "+clock(duration));
+                    boolean playing=q[2].equals("3");
+                    scheduleNext(at,duration,playing);
+                    if(visible){
+                        position.setEnabled(duration>0&&(!busy||preparingNext));
+                        if(!loaded.equals(shownKey)){
+                            shownKey=loaded;
+                            title.animate().cancel();title.setAlpha(.3f);
+                            title.setText(prefs.getProperty(name(loaded),"Pilih lagu dari HP").replaceFirst("(?i)\\.mp3$",""));
+                            title.animate().alpha(1).setDuration(220).start();
+                            lastSecond=-1;
+                        }
+                        if(!dragging){
+                            stopProgress();
+                            if(duration!=syncDuration)lastSecond=-1;
+                            syncDuration=duration;
+                            if(position.getMax()!=Math.max(1,duration))position.setMax(Math.max(1,duration));
+                            int previous=position.getProgress();
+                            if(playing&&previous>at&&previous-at<50)at=previous;
+                            syncPosition=at;syncTime=android.os.SystemClock.uptimeMillis();
+                            drawTime(at);
+                            if(playing){animateProgress=true;position.postOnAnimation(progress);}
+                        }
+                        updateText(transport,playing?"Jeda":"Putar");
+                        updateText(state,busy?(preparingNext?"Menyiapkan lagu berikutnya…":"Menyiapkan MP3…"):
+                            !queuedKey.isEmpty()?"Berikutnya  ·  "+prefs.getProperty(name(queuedKey),""):routeStatus());
                     }
-                    state.setText(routeStatus());
-                    title.setText(prefs.getProperty(name(loaded),"Pilih MP3 • maks. 16 MiB / 8 menit"));
                 }
-            }else if(visible)state.setText(busy?"Menyiapkan MP3…":"Mixer belum siap");
-            main.postDelayed(this,visible?350:1200);
+            }
+            main.postDelayed(this,visible?240:auto?600:1200);
         }
     };
-    private TextView text(LinearLayout parent,String s){
-        TextView v=new TextView(activity);v.setText(s);v.setTextColor(0xffeeeeff);
-        v.setTextSize(15);v.setPadding(0,dp(5),0,dp(5));parent.addView(v);return v;
+    private static final int INK=0xfff6f5ff, SOFT=0xffb7b8cb, ACCENT=0xffafa6ff;
+    private android.graphics.drawable.GradientDrawable shape(int color,int radius){
+        android.graphics.drawable.GradientDrawable bg=new android.graphics.drawable.GradientDrawable();
+        bg.setColor(color);bg.setCornerRadius(dp(radius));return bg;
     }
-    private LinearLayout row(LinearLayout parent){LinearLayout r=new LinearLayout(activity);parent.addView(r);return r;}
-    private void button(LinearLayout parent,String label,Runnable fn){
-        button(parent,label,false,fn);
+    private TextView text(LinearLayout parent,String value){
+        TextView v=new TextView(activity);v.setText(value);v.setTextColor(INK);
+        v.setTextSize(14);v.setPadding(0,dp(3),0,dp(3));parent.addView(v);return v;
     }
-    private void button(LinearLayout parent,String label,boolean duringLoad,Runnable fn){
+    private LinearLayout row(LinearLayout parent){
+        LinearLayout r=new LinearLayout(activity);r.setGravity(Gravity.CENTER_VERTICAL);
+        parent.addView(r,new LinearLayout.LayoutParams(-1,-2));return r;
+    }
+    private Button button(LinearLayout parent,String label,Runnable fn){
+        return button(parent,label,false,fn);
+    }
+    private Button button(LinearLayout parent,String label,boolean duringLoad,Runnable fn){
         Button b=new Button(activity);b.setText(label);b.setTextSize(13);b.setAllCaps(false);
-        b.setPadding(0,0,0,0);b.setOnClickListener(v->{if(!dead&&(!busy||duringLoad))fn.run();});
-        parent.addView(b,new LinearLayout.LayoutParams(0,dp(50),1));
+        b.setTextColor(INK);b.setSingleLine();b.setMinWidth(0);b.setMinimumWidth(0);
+        b.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        b.setPadding(0,0,0,0);b.setStateListAnimator(null);
+        boolean primary=label.equals("Putar");
+        b.setBackground(new android.graphics.drawable.RippleDrawable(
+            android.content.res.ColorStateList.valueOf(0x40ffffff),
+            shape(primary?0xff6959df:0xff30313f,14),null));
+        b.setOnClickListener(v->{
+            if(dead||(!duringLoad&&busy))return;
+            v.animate().cancel();v.setScaleX(.94f);v.setScaleY(.94f);
+            v.animate().scaleX(1).scaleY(1).setDuration(145).start();
+            fn.run();
+            if(!dead&&activity!=null){main.removeCallbacks(tick);main.post(tick);}
+        });
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,dp(46),primary?1.27f:1);
+        lp.setMargins(dp(3),dp(4),dp(3),dp(4));parent.addView(b,lp);return b;
+    }
+    private void tint(SeekBar bar){
+        bar.setProgressTintList(android.content.res.ColorStateList.valueOf(ACCENT));
+        bar.setProgressBackgroundTintList(android.content.res.ColorStateList.valueOf(0xff464656));
+        bar.setThumbTintList(android.content.res.ColorStateList.valueOf(0xffdedaff));
+        bar.setMinimumHeight(dp(34));
     }
     private void slider(LinearLayout root,String key,String label,int limit,int initial){
         int value=number(key,initial,limit);
-        TextView caption=text(root,label+"  "+value+"%");
-        SeekBar bar=new SeekBar(activity);bar.setMax(limit);bar.setProgress(value);root.addView(bar);
+        LinearLayout r=row(root);
+        TextView caption=text(r,label);caption.setTextColor(SOFT);
+        caption.setLayoutParams(new LinearLayout.LayoutParams(0,-2,1));
+        TextView amount=text(r,value+"%");amount.setTextColor(ACCENT);
+        SeekBar bar=new SeekBar(activity);tint(bar);bar.setMax(limit);bar.setProgress(value);root.addView(bar);
         bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
             public void onStartTrackingTouch(SeekBar s){}
             public void onStopTrackingTouch(SeekBar s){persist();}
             public void onProgressChanged(SeekBar s,int n,boolean user){
                 if(!user||dead)return;
-                caption.setText(label+"  "+n+"%");prefs.setProperty(key,""+n);
+                amount.setText(n+"%");prefs.setProperty(key,""+n);
                 send("vc".equals(key)?"V"+n:"G"+(char)(35+n));
             }
         });
     }
     private void toggle(LinearLayout root,String key,String label,String cmd){
-        CheckBox v=new CheckBox(activity);v.setText(label);v.setTextColor(0xffffffff);
-        v.setChecked(flag(key));root.addView(v);
+        Switch v=new Switch(activity);v.setText(label);v.setTextColor(INK);v.setTextSize(14);
+        v.setMinHeight(dp(42));v.setSwitchPadding(dp(12));v.setChecked(flag(key));
+        int[][] states={{android.R.attr.state_checked},{}};
+        v.setThumbTintList(new android.content.res.ColorStateList(states,new int[]{ACCENT,SOFT}));
+        v.setTrackTintList(new android.content.res.ColorStateList(states,new int[]{0xff514a87,0xff454654}));
+        root.addView(v,new LinearLayout.LayoutParams(-1,-2));
         v.setOnCheckedChangeListener((box,on)->{
             if(dead)return;
             String n=on?"1":"0";prefs.setProperty(key,n);persist();
-            String r=send(cmd+n);if(!"ok".equals(r))message(r);
+            if(!key.equals("monitor")){
+                autoFailed=false;
+                if(!flag("auto")||flag("loop")){
+                    if(preparingNext)cancelled=true;
+                    queueStatus(true);
+                }
+            }
+            if(cmd!=null){
+                String r=send(cmd+n);if(!"ok".equals(r))message(r);
+            }
         });
     }
     private void halt(String cmd){
@@ -478,47 +612,109 @@ public final class Player implements Application.ActivityLifecycleCallbacks {
             if(ready)send(cmd);
         }
     }
+    private void showMic(){
+        if(destroyed(activity)||dead)return;
+        String details=send("I")+"\n"+recordStatus+"\n"+send("?");
+        try{
+            android.media.AudioManager am=(android.media.AudioManager)activity.getSystemService(Context.AUDIO_SERVICE);
+            details+="\nMode Android "+am.getMode()+" • Mute sistem "+(am.isMicrophoneMute()?"ya":"tidak");
+        }catch(Exception ignored){}
+        new AlertDialog.Builder(activity).setTitle("Input Voice BGM").setMessage(details+"\n\nJika mic belum terdeteksi, keluar dan masuk ulang VC setelah mixer siap. Pastikan izin mic aktif dan unmute.")
+            .setPositiveButton("Tutup",null).show();
+    }
+    private String fadeLabel(int n){return n==0?"Crossfade mati":"Crossfade  ·  "+n+" dtk";}
+    private static final class Sheet extends Dialog {
+        private View content;
+        private boolean closing;
+        Sheet(Activity a,View v){
+            super(a,android.R.style.Theme_Material_Dialog_NoActionBar);
+            content=v;
+        }
+        @Override public void cancel(){
+            if(closing)return;
+            closing=true;
+            content.animate().cancel();
+            content.animate().translationY(content.getHeight()*.12f).alpha(0)
+                .setDuration(135).withEndAction(()->{if(isShowing())super.cancel();}).start();
+        }
+    }
     private void open(){
         if(dead||destroyed(activity))return;
         if(!ready){
             if(diagnostics!=null&&diagnostics.isShowing())return;
-            AlertDialog.Builder dialog=new AlertDialog.Builder(activity).setTitle("Voice BGM • 0.1.3")
+            AlertDialog.Builder dialog=new AlertDialog.Builder(activity).setTitle("Voice BGM • 0.2.0")
                 .setMessage(starting?"Menyiapkan mixer…":failure)
                 .setNegativeButton("Tutup",null);
             if(!starting)dialog.setPositiveButton("Coba lagi",(d,i)->startMixer());
             diagnostics=dialog.show();return;
         }
         if(panel!=null&&panel.isShowing())return;
-        ScrollView scroll=new ScrollView(activity);LinearLayout root=new LinearLayout(activity);
-        root.setOrientation(LinearLayout.VERTICAL);root.setBackgroundColor(0xff22232b);
-        root.setPadding(dp(16),dp(14),dp(16),dp(12));scroll.addView(root);
-        title=text(root,"Voice BGM");title.setTextSize(18);state=text(root,"Cek input…");state.setTextColor(0xffb6bcff);
-        LinearLayout r=row(root);button(r,"+ MP3",this::pick);button(r,"Daftar lagu",this::library);
-        time=text(root,"0:00");position=new SeekBar(activity);root.addView(position);dragging=false;
+        ScrollView scroll=new ScrollView(activity);scroll.setBackground(shape(0xff1b1c26,24));
+        final Dialog dialog=new Sheet(activity,scroll);
+        panel=dialog;
+        scroll.setClipToOutline(true);scroll.setVerticalScrollBarEnabled(false);
+        LinearLayout root=new LinearLayout(activity);root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(18),dp(12),dp(18),dp(18));scroll.addView(root);
+        LinearLayout header=row(root);
+        TextView brand=text(header,"VOICE BGM  /  0.2");brand.setTextSize(12);brand.setLetterSpacing(.09f);
+        brand.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);brand.setTextColor(ACCENT);
+        brand.setLayoutParams(new LinearLayout.LayoutParams(0,-2,1));
+        TextView close=text(header,"Tutup");close.setTextColor(SOFT);close.setGravity(Gravity.CENTER);
+        close.setMinHeight(dp(42));close.setMinWidth(dp(54));
+        close.setOnClickListener(v->dialog.cancel());
+        title=text(root,"");title.setTextSize(20);title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        title.setLines(2);title.setEllipsize(android.text.TextUtils.TruncateAt.END);shownKey=null;
+        state=text(root,"Cek input…");state.setTextColor(SOFT);state.setTextSize(13);
+        state.setLines(2);state.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        time=text(root,"0:00  /  0:00");time.setGravity(Gravity.END);time.setTextSize(12);time.setTextColor(ACCENT);
+        position=new SeekBar(activity);tint(position);root.addView(position);dragging=false;lastSecond=-1;
+        position.setContentDescription("Posisi lagu");
         position.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
-            public void onStartTrackingTouch(SeekBar s){dragging=true;}
-            public void onProgressChanged(SeekBar s,int n,boolean user){if(user)time.setText(clock(n)+" / "+clock(s.getMax()));}
-            public void onStopTrackingTouch(SeekBar s){dragging=false;if(!dead&&!busy)send("J"+s.getProgress());}
+            public void onStartTrackingTouch(SeekBar s){dragging=true;stopProgress();}
+            public void onProgressChanged(SeekBar s,int n,boolean user){
+                if(user){time.setText(clock(n)+"  /  "+clock(s.getMax()));lastSecond=-1;}
+            }
+            public void onStopTrackingTouch(SeekBar s){
+                dragging=false;
+                if(!dead&&(!busy||preparingNext)){
+                    send("J"+s.getProgress());autoFailed=false;main.removeCallbacks(tick);main.post(tick);
+                }
+            }
         });
-        r=row(root);button(r,"Prev",()->skip(-1));button(r,"Putar",()->{
+        LinearLayout r=row(root);button(r,"Prev",()->skip(-1));
+        transport=button(r,"Putar",true,()->{
+            if("Jeda".contentEquals(transport.getText())){halt("H");return;}
+            if(busy)return;
             if(loaded.isEmpty()){library();return;}
-            String reply=send("P");message("waiting".equals(reply)?routeStatus():reply);
-        });button(r,"Jeda",true,()->halt("H"));button(r,"Stop",true,()->halt("S"));button(r,"Next",()->skip(1));
-        button(row(root),"Cek jalur mic • v0.1.3",()->{
-            if(activity==null||dead)return;
-            String details=send("I")+"\n"+recordStatus+"\n"+send("?");
-            try{
-                android.media.AudioManager am=(android.media.AudioManager)activity.getSystemService(Context.AUDIO_SERVICE);
-                details+="\nMode Android "+am.getMode()+" • Mute sistem "+(am.isMicrophoneMute()?"ya":"tidak");
-            }catch(Exception ignored){}
-            new AlertDialog.Builder(activity).setTitle("Input Voice BGM").setMessage(details+"\n\nJika mic belum terdeteksi, keluar dan masuk ulang VC setelah mixer siap. Pastikan izin mic aktif dan unmute.")
-                .setPositiveButton("Tutup",null).show();
+            autoFailed=false;String reply=send("P");if("waiting".equals(reply))message(routeStatus());
         });
+        button(r,"Next",()->skip(1));button(r,"Stop",true,()->halt("S"));
+        r=row(root);button(r,"+ MP3",this::pick);button(r,"Daftar lagu",this::library);
+        r=row(root);final Button[] fade=new Button[1];
+        fade[0]=button(r,fadeLabel(number("fade",2,3)),true,()->{
+            int n=(number("fade",2,3)+1)%4;
+            send("W"+n);prefs.setProperty("fade",Integer.toString(n));persist();
+            fade[0].setText(fadeLabel(n));
+        });
+        button(r,"Cek jalur mic",true,this::showMic);
         slider(root,"vc","Volume ke VC",100,15);
-        toggle(root,"loop","Ulangi lagu","L");toggle(root,"monitor","Dengar di HP • pakai headset","M");
+        toggle(root,"monitor","Dengar di HP","M");
         slider(root,"hp","Volume HP",80,25);
-        text(root,"Tekan Stop sebelum pindah panggilan. Menutup panel tetap memutar lagu.").setTextSize(12);
-        panel=new AlertDialog.Builder(activity).setView(scroll).setPositiveButton("Tutup",null).show();
+        toggle(root,"auto","Lanjut otomatis",null);
+        toggle(root,"loop","Ulangi lagu ini","L");
+        TextView note=text(root,"Ulangi lagu ini mendapat prioritas. Tutup panel untuk tetap memutar BGM.");
+        note.setTextColor(SOFT);note.setTextSize(12);
+        dialog.setContentView(scroll);dialog.setCanceledOnTouchOutside(true);
+        Window window=dialog.getWindow();
+        window.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(0));
+        window.setGravity(Gravity.BOTTOM);window.setDimAmount(.48f);window.setWindowAnimations(0);
+        dialog.setOnDismissListener(d->{if(panel==dialog){stopProgress();dragging=false;panel=null;}});
+        dialog.show();
+        android.util.DisplayMetrics dm=activity.getResources().getDisplayMetrics();
+        window.setLayout(Math.min(dm.widthPixels-dp(16),dp(440)),ViewGroup.LayoutParams.WRAP_CONTENT);
+        scroll.setTranslationY(dp(36));scroll.setAlpha(0);
+        scroll.animate().translationY(0).alpha(1).setDuration(205)
+            .setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
         main.removeCallbacks(tick);main.post(tick);
         String last=prefs.getProperty("last","");
         if(loaded.isEmpty()&&!busy&&tracks().contains(last))load(last,null);

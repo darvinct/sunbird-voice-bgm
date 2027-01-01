@@ -7,5 +7,6 @@ public final class NativeAudio implements Player.Audio {
     public synchronized native int boot(String hooks,String audio,String directory);
     public native void record(Object data,int unit,int offset,int count,int session,int rate,int channels,int format);
     public synchronized native String send(String command);
+    public native String stage(String command);
     public synchronized native void finishAudio();
 }
