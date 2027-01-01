@@ -24,7 +24,13 @@ public final class Player implements Application.ActivityLifecycleCallbacks {
     private final Handler main=new Handler(Looper.getMainLooper());
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private final Properties prefs=new Properties();
-    private volatile boolean dead,ready,busy;
+    private volatile boolean dead,ready,busy,starting;
+    private volatile String failure="";
+    private File moduleDir;
+    private volatile boolean nativeStarted;
+    private final Object playback=new Object();
+    private boolean cancelled;
+    private AlertDialog diagnostics;
     private File store;
     private Activity activity;
     private Application app;
@@ -42,10 +48,17 @@ public final class Player implements Application.ActivityLifecycleCallbacks {
         final Player[] owner=new Player[1];
         p.start(ctx->{
             Player v=owner[0]=new Player();
-            File dir=ctx.getPluginDir();
+            v.moduleDir=ctx.getPluginDir();
             v.store=ctx.getStorageDir();
+            ctx.withAppContext(c->{
+                v.main.post(()->{
+                    Context base=c instanceof Application?c:c.getApplicationContext();
+                    if(base instanceof Application)v.observe((Application)base);
+                });
+                return Unit.INSTANCE;
+            });
             ctx.withAppActivity(a->{v.main.post(()->v.attach(a));return Unit.INSTANCE;});
-            v.worker.execute(()->v.init(dir));
+            v.main.post(v::startMixer);
             return Unit.INSTANCE;
         });
         p.stop(ctx->{
@@ -56,20 +69,49 @@ public final class Player implements Application.ActivityLifecycleCallbacks {
         });
         return p;
     }
+    private void startMixer(){
+        if(dead||ready||starting)return;
+        starting=true;failure="";
+        submit(()->init(moduleDir));
+    }
+    private static String explain(int code){
+        switch(code){
+            case 2:return "AAudio tidak tersedia.";
+            case 3:return "API mic tidak lengkap. Perlu Android 9+.";
+            case 4:return "Jalur AAudio gagal dipasang. Matikan plugin mic lain dan keluar VC.";
+            case 11:return "Modul ShadowHook gagal dimuat.";
+            case 12:return "ShadowHook gagal aktif atau bentrok dengan plugin lain.";
+            case 13:case 14:return "Modul audio rusak atau tidak kompatibel.";
+            default:return "Mixer tidak bisa dimulai.";
+        }
+    }
     private void init(File dir){
         try {
             File settings=new File(store,"player.properties");
             if(settings.isFile())try(InputStream in=new FileInputStream(settings)){prefs.load(in);}
+            catch(IOException|IllegalArgumentException ignored){prefs.clear();message("Preferensi rusak. Memakai setelan awal.");}
             if(dead)return;
             File so=new File(dir,"libvbgm.so");
             so.setReadOnly();
             System.load(so.getAbsolutePath());
             int rc=boot(new File(dir,"libshadowhook.so").getPath(),new File(dir,"libbgm-v06.so").getPath(),store.getPath());
-            if(rc!=0){message("Mixer gagal • kode "+rc);return;}
+            if(rc!=0){failure="M"+rc+" • "+explain(rc);return;}
+            nativeStarted=true;
             send("V"+number("vc",15,100));send("G"+(char)(35+number("hp",25,80)));
             send(flag("loop")?"L1":"L0");send(flag("monitor")?"M1":"M0");
             ready=true;
-        }catch(Throwable e){message("Gagal memuat mixer ARM64 • "+e.getClass().getSimpleName());}
+        }catch(Throwable e){
+            failure="M01 • "+e.getClass().getSimpleName()+" • Periksa ZIP ARM64 dan mulai ulang Discord.";
+        }finally{
+            starting=false;
+            main.post(()->{
+                if(dead)return;
+                if(diagnostics!=null&&diagnostics.isShowing())diagnostics.dismiss();
+                if(ready)message("Mixer siap. Masuk VC lalu tekan Putar.");
+                else message(failure);
+                refreshDock();
+            });
+        }
     }
     private boolean flag(String key){return "1".equals(prefs.getProperty(key,"0"));}
     private int number(String key,int fallback,int max){
@@ -83,21 +125,54 @@ public final class Player implements Application.ActivityLifecycleCallbacks {
             if(!tmp.renameTo(new File(store,"player.properties")))throw new IOException();
         }catch(Exception e){message("Gagal menyimpan daftar lagu");}
     }
-    private void persist(){if(!dead)worker.execute(this::save);}
-    private void stop(){
+    private synchronized void submit(Runnable r){if(!dead)worker.execute(r);}
+    private void persist(){submit(this::save);}
+    private synchronized void stop(){
+        if(dead)return;
         dead=true;
+        if(ready)halt("S");
         main.post(()->{detach();if(app!=null)app.unregisterActivityLifecycleCallbacks(this);});
-        worker.execute(()->{if(ready){ready=false;finishAudio();}});
+        worker.execute(()->{if(nativeStarted){ready=false;finishAudio();nativeStarted=false;}});
         worker.shutdown();
     }
     private void message(String s){
         main.post(()->{if(!dead&&activity!=null)Toast.makeText(activity,s,Toast.LENGTH_LONG).show();});
     }
     private int dp(int n){return Math.round(n*activity.getResources().getDisplayMetrics().density);}
+    private void observe(Application application){
+        if(dead||app!=null)return;
+        app=application;
+        app.registerActivityLifecycleCallbacks(this);
+    }
+    private static boolean destroyed(Activity a){
+        return a==null||a.isFinishing()||a.isDestroyed();
+    }
+    private void refreshDock(){
+        if(dead||destroyed(activity))return;
+        if(dock==null||dock.getParent()==null||dock.getRootView()!=activity.getWindow().getDecorView()){
+            attach(activity);return;
+        }
+        String label=ready?"♫ BGM":starting?"BGM …":"BGM !";
+        if(!label.contentEquals(dock.getText()))dock.setText(label);
+        ViewGroup parent=(ViewGroup)dock.getParent();
+        if(parent.indexOfChild(dock)<parent.getChildCount()-1)dock.bringToFront();
+        if(parent.getWidth()>0&&parent.getHeight()>0&&dock.getWidth()>0){
+            float x=Math.max(0,Math.min(dock.getX(),parent.getWidth()-dock.getWidth()));
+            float y=Math.max(0,Math.min(dock.getY(),parent.getHeight()-dock.getHeight()));
+            if(x!=dock.getX())dock.setX(x);
+            if(y!=dock.getY())dock.setY(y);
+        }
+    }
     private void attach(Activity a){
-        if(dead||a.isFinishing()||activity==a)return;
-        detach();activity=a;
-        if(app==null){app=a.getApplication();launcher=a.getClass();app.registerActivityLifecycleCallbacks(this);}
+        if(dead||destroyed(a))return;
+        observe(a.getApplication());
+        if(launcher==null)launcher=a.getClass();
+        if(activity==a&&dock!=null&&dock.getParent()!=null&&dock.getRootView()==a.getWindow().getDecorView()){
+            refreshDock();return;
+        }
+        if(activity!=a)detach();
+        else if(dock!=null&&dock.getParent() instanceof ViewGroup)((ViewGroup)dock.getParent()).removeView(dock);
+        activity=a;
         dock=new Button(a);dock.setText("♫ BGM");dock.setTextColor(0xffffffff);
         dock.setTextSize(12);dock.setPadding(0,0,0,0);
         android.graphics.drawable.GradientDrawable shape=new android.graphics.drawable.GradientDrawable();
@@ -105,6 +180,8 @@ public final class Player implements Application.ActivityLifecycleCallbacks {
         FrameLayout.LayoutParams params=new FrameLayout.LayoutParams(dp(78),dp(40),Gravity.TOP|Gravity.LEFT);
         params.topMargin=dp(102);params.leftMargin=Math.max(0,a.getResources().getDisplayMetrics().widthPixels-dp(90));
         a.addContentView(dock,params);
+        dock.setElevation(dp(12));
+        dock.post(()->{if(activity==a&&!dead&&dock!=null&&dock.getParent()!=null&&dock.getRootView()==a.getWindow().getDecorView())refreshDock();});
         dock.setOnClickListener(v->open());
         dock.setOnTouchListener(new View.OnTouchListener(){
             float sx,sy,x,y;boolean moved;
@@ -121,15 +198,21 @@ public final class Player implements Application.ActivityLifecycleCallbacks {
                 return true;
             }
         });
-        main.removeCallbacks(tick);main.post(tick);
+        main.removeCallbacks(tick);main.postDelayed(tick,350);
     }
     private void detach(){
         main.removeCallbacks(tick);unpick();
         if(panel!=null)panel.dismiss();
+        if(diagnostics!=null){diagnostics.dismiss();diagnostics=null;}
         if(dock!=null&&dock.getParent() instanceof ViewGroup)((ViewGroup)dock.getParent()).removeView(dock);
         activity=null;dock=null;panel=null;title=state=time=null;position=null;
     }
-    public void onActivityResumed(Activity a){if(a.getClass()==launcher)attach(a);}
+    public void onActivityResumed(Activity a){
+        String cls=a.getClass().getName();
+        if(a.getClass()==launcher||cls.startsWith("com.discord.")||a.getClass().getSimpleName().equals("MainActivity")){
+            main.post(()->{if(!dead&&!destroyed(a))attach(a);});
+        }
+    }
     public void onActivityDestroyed(Activity a){if(activity==a)detach();}
     public void onActivityPaused(Activity a){}
     public void onActivityStarted(Activity a){}
@@ -167,9 +250,10 @@ public final class Player implements Application.ActivityLifecycleCallbacks {
     }
     private void load(String key,Uri uri){
         if(dead||busy||!ready)return;
-        busy=true;
-        final ContentResolver resolver=app.getContentResolver();
-        worker.execute(()->{
+        final String previous=loaded;
+        synchronized(playback){cancelled=false;busy=true;}
+        final ContentResolver resolver=uri==null?null:app.getContentResolver();
+        submit(()->{
             String chosen=key;
             boolean reset=false;
             try{
@@ -203,9 +287,23 @@ public final class Player implements Application.ActivityLifecycleCallbacks {
                     prefs.setProperty(name(chosen),label);
                 }
                 prefs.setProperty("last",chosen);save();
-                String result=dead?"":send("N");
+                String result;
+                synchronized(playback){result=dead||cancelled?"Siap":send("N");}
                 if(!result.equals("Siap"))message(result);
-            }catch(Exception e){if(reset){send("B");chosen="";}else chosen=loaded;message("Gagal • "+e.getMessage());}
+            }catch(Exception e){
+                chosen=previous;
+                if(reset&&!dead){
+                    send("B");chosen="";
+                    // Restore the previous selection paused. Never resume after an import error.
+                    if(!previous.isEmpty()&&"ok".equals(send("R"+previous))){
+                        String result;
+                        do{if(dead)return;result=send("F");}while("more".equals(result));
+                        if("ok".equals(result))chosen=previous;
+                        else send("B");
+                    }
+                }
+                message("Gagal • "+e.getMessage());
+            }
             finally{
                 String done=chosen;
                 main.post(()->{loaded=done;busy=false;});
@@ -237,19 +335,25 @@ public final class Player implements Application.ActivityLifecycleCallbacks {
     private static String clock(int ms){return String.format(Locale.ROOT,"%d:%02d",ms/60000,(ms/1000)%60);}
     private final Runnable tick=new Runnable(){
         public void run(){
-            if(dead||activity==null)return;
+            if(dead||destroyed(activity))return;
+            if(dock==null||dock.getParent()==null||dock.getRootView()!=activity.getWindow().getDecorView()){attach(activity);return;}
+            refreshDock();
             boolean visible=panel!=null&&panel.isShowing();
             if(ready&&!busy){
                 String t=send("T");
                 if("disconnected".equals(t))message("Output HP terputus");
                 if(visible){
                     String[] q=send("Q").split(",");
+                    if(q.length!=3||!q[0].matches("[0-9]{6}")||!q[1].matches("[0-9]{6}")){
+                        state.setText("Status mixer tidak tersedia");main.postDelayed(this,1000);return;
+                    }
                     int at=Integer.parseInt(q[0]),duration=Integer.parseInt(q[1]);
                     if(!dragging){
                         position.setMax(Math.max(1,duration));position.setProgress(at);
                         time.setText(clock(at)+" / "+clock(duration));
                     }
-                    state.setText(send("?"));
+                    String info=send("?");
+                    state.setText("0".equals(q[2])||"2".equals(q[2])?"Mixer siap • "+info:info);
                     title.setText(prefs.getProperty(name(loaded),"Pilih MP3 • maks. 16 MiB / 8 menit"));
                 }
             }else if(visible)state.setText(busy?"Menyiapkan MP3…":"Mixer belum siap");
@@ -262,8 +366,11 @@ public final class Player implements Application.ActivityLifecycleCallbacks {
     }
     private LinearLayout row(LinearLayout parent){LinearLayout r=new LinearLayout(activity);parent.addView(r);return r;}
     private void button(LinearLayout parent,String label,Runnable fn){
+        button(parent,label,false,fn);
+    }
+    private void button(LinearLayout parent,String label,boolean duringLoad,Runnable fn){
         Button b=new Button(activity);b.setText(label);b.setTextSize(13);b.setAllCaps(false);
-        b.setPadding(0,0,0,0);b.setOnClickListener(v->{if(!dead&&!busy)fn.run();});
+        b.setPadding(0,0,0,0);b.setOnClickListener(v->{if(!dead&&(!busy||duringLoad))fn.run();});
         parent.addView(b,new LinearLayout.LayoutParams(0,dp(50),1));
     }
     private void slider(LinearLayout root,String key,String label,int limit,int initial){
@@ -289,8 +396,22 @@ public final class Player implements Application.ActivityLifecycleCallbacks {
             String r=send(cmd+n);if(!"ok".equals(r))message(r);
         });
     }
+    private void halt(String cmd){
+        synchronized(playback){
+            cancelled=true;
+            if(ready)send(cmd);
+        }
+    }
     private void open(){
-        if(!ready){message("Mixer belum siap. Coba restart Discord.");return;}
+        if(dead||destroyed(activity))return;
+        if(!ready){
+            if(diagnostics!=null&&diagnostics.isShowing())return;
+            AlertDialog.Builder dialog=new AlertDialog.Builder(activity).setTitle("Voice BGM • 0.1.1")
+                .setMessage(starting?"Menyiapkan mixer…":failure)
+                .setNegativeButton("Tutup",null);
+            if(!starting)dialog.setPositiveButton("Coba lagi",(d,i)->startMixer());
+            diagnostics=dialog.show();return;
+        }
         if(panel!=null&&panel.isShowing())return;
         ScrollView scroll=new ScrollView(activity);LinearLayout root=new LinearLayout(activity);
         root.setOrientation(LinearLayout.VERTICAL);root.setBackgroundColor(0xff22232b);
@@ -306,7 +427,7 @@ public final class Player implements Application.ActivityLifecycleCallbacks {
         r=row(root);button(r,"Prev",()->skip(-1));button(r,"Putar",()->{
             if(loaded.isEmpty()){library();return;}
             String reply=send("P");message("waiting".equals(reply)?send("?"):reply);
-        });button(r,"Jeda",()->send("H"));button(r,"Stop",()->send("S"));button(r,"Next",()->skip(1));
+        });button(r,"Jeda",true,()->halt("H"));button(r,"Stop",true,()->halt("S"));button(r,"Next",()->skip(1));
         slider(root,"vc","Volume ke VC",100,15);
         toggle(root,"loop","Ulangi lagu","L");toggle(root,"monitor","Dengar di HP • pakai headset","M");
         slider(root,"hp","Volume HP",80,25);

@@ -1,10 +1,10 @@
-# Voice BGM untuk Valenced • 0.1.0
+# Voice BGM untuk Valenced • 0.1.1
 
 Versi uji coba Android ARM64, Android 9+ dengan AAudio Voice Communication. Plugin ini menggunakan mixer Voice BGM 0.6.0 dari commit a2e6ddf. UI Android dan adapter JNI dibuat khusus untuk Valenced. Sunbird tidak diperlukan.
 
 ## Pasang
 
-1. Unduh [Voice-BGM-Valenced-v0.1.0.zip](https://raw.githubusercontent.com/darvinct/sunbird-voice-bgm/main/valenced/Voice-BGM-Valenced-v0.1.0.zip) dan biarkan tetap berbentuk ZIP.
+1. Unduh [Voice-BGM-Valenced-v0.1.1.zip](https://raw.githubusercontent.com/darvinct/sunbird-voice-bgm/main/valenced/Voice-BGM-Valenced-v0.1.1.zip) dan biarkan tetap berbentuk ZIP.
 2. Di Discord, buka Settings → Valenced → Plugins → Advanced → Install from file. Pilih ZIP, tinjau lalu aktifkan. Plugin native menjalankan kode di dalam proses Discord. Hanya pasang paket yang kamu percaya.
 3. Tutup penuh Discord dan buka lagi sebelum masuk VC. Jika plugin lain juga mengubah jalur mic, nonaktifkan dulu.
 4. Ketuk tombol ♫ BGM. Geser tombol untuk memindahkan posisinya. Tekan + MP3 dan pilih satu MP3 lokal hingga 16 MiB, maksimal 8 menit. Tunggu sampai judul muncul.
@@ -23,9 +23,20 @@ Versi uji coba Android ARM64, Android 9+ dengan AAudio Voice Communication. Plug
 
 Target API [Valenced c9c5fcdd](https://github.com/Valenced/valenced/tree/c9c5fcdd0e0a788b4568d086a79ffae6430d6be8). Valenced memuat plugin.jar melalui dist.android. Player.java menggunakan PluginBuilder dan PluginScope serta pemilih dokumen Android. Callback pemilih diperiksa berdasarkan activity dan kode permintaan, lalu dilepas. bridge.c menghubungkan adapter dengan libbgm-v06.so dan ShadowHook 1.1.1 dari com.bytedance.android:shadowhook (lisensi MIT di NOTICE.txt dalam ZIP). Tidak ada unduhan kode saat plugin berjalan.
 
-Kompilasi Java menggunakan deklarasi subset API Valenced sesuai tanda tangan Kotlin, Kotlin stdlib 2.2.0, Xposed API 82 dan android.jar. D8 8.5.35 menghasilkan DEX min-api 28. Hanya kelas id.darvinct.bgm yang dikemas. Modul JNI dikompilasi silang dengan Zig cc 0.13 untuk aarch64-linux-android menggunakan stub link libc dan libdl. Untuk build ulang gunakan NDK, sertakan plugin.jar berisi classes.dex, manifest.json, libvbgm.so, libbgm-v06.so dari induk repo, libshadowhook.so dari jni/arm64-v8a AAR serta pemberitahuan lisensi di root ZIP.
+Kompilasi Java menggunakan deklarasi subset API Valenced sesuai tanda tangan Kotlin, Kotlin stdlib 2.2.0, Xposed API 82 dan API Android 28 (android-all). D8 8.5.35 menghasilkan DEX min-api 28. Hanya kelas id.darvinct.bgm yang dikemas. Modul JNI dikompilasi silang dengan Zig cc 0.13 untuk aarch64-linux-android menggunakan stub link libc dan libdl. Untuk build ulang gunakan NDK, sertakan plugin.jar berisi classes.dex, manifest.json, libvbgm.so, libbgm-v06.so dari induk repo, libshadowhook.so dari jni/arm64-v8a AAR serta pemberitahuan lisensi di root ZIP.
 
     aarch64-linux-android28-clang -shared -fPIC -O2 -fvisibility=hidden -Wl,--version-script=exports.map -Wl,-z,max-page-size=16384 bridge.c -ldl -o libvbgm.so
     python3 verify.py
 
 Tes host Linux mencakup mixer, penyimpanan dan pemanggilan JNI dengan simbol audio simulasi. Belum diuji di perangkat fisik, loader Valenced yang terpasang, atau VC sungguhan. Kompatibilitas versi Valenced dan perangkat perlu dikonfirmasi.
+
+## Perbaikan 0.1.1
+
+Pasang ZIP sebagai pembaruan tanpa mencopot versi lama agar koleksi tetap ada. Mulai ulang Discord setelah memperbarui. Tombol BGM diperiksa ulang ketika Discord melanjutkan aktivitas atau mengganti tampilan. Posisi tombol yang keluar dari batas layar dikoreksi.
+
+- BGM … berarti modul sedang dimuat. Ketuk BGM ! untuk melihat kesalahan terakhir. Keluar dari VC dan tekan Coba lagi jika gagal. Percobaan ulang hanya untuk kegagalan inisialisasi.
+- M01 menunjukkan kegagalan memuat atau menyiapkan modul. M2–M4 menunjukkan masalah AAudio. M11–M12 terkait ShadowHook dan M13–M14 terkait pustaka mixer.
+- Jika panel menyebut Mixer siap tetapi input belum terdeteksi, pastikan mic aktif dan masuk ulang VC. Input selain AAudio komunikasi belum didukung.
+- Jeda dan Stop tetap menerima perintah selama ganti lagu. Jika impor gagal setelah mixer direset, plugin mencoba memuat ulang salinan sebelumnya dalam keadaan dijeda.
+
+Tes simulasi host mencakup percobaan ulang, pemulihan tombol, perubahan batas layar, pembatalan pemutaran dan impor gagal. Tes ini memakai pengganti komponen Android. Belum ada verifikasi di HP.
