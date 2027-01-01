@@ -19,16 +19,17 @@ with ZipFile(root/filename) as z:
         assert b'Lapp/valenced/plugins/PluginBuilder;' in data
         assert b'Lid/darvinct/bgm/NativeAudio;' not in data
         assert b'Ldalvik/system/DexClassLoader;' in data
+        assert b'Landroid/media/AudioRecord;' in data
     with ZipFile(BytesIO(z.read('audio.jar'))) as jar:
         data = jar.read('classes.dex')
         assert data.startswith(b'dex\n')
         assert b'Lid/darvinct/bgm/NativeAudio;' in data
     assert sha256(z.read('libshadowhook.so')).hexdigest() == 'fc84287eac46e3bade2f7e07e3c9efdca005822e21191d6db5b8cb222d53e8a0'
     assert sha256(z.read('libshadowhook_nothing.so')).hexdigest() == 'f2cc6a6f94d7361be915daafff1d25b7b3af34972e7308ac540982cfd608bd32'
-    for so in ['libbgm-v06.so','libshadowhook.so','libshadowhook_nothing.so','libvbgm.so']:
+    for so in ['libbgm-val.so','libshadowhook.so','libshadowhook_nothing.so','libvbgm.so']:
         data = z.read(so)
         assert data[:5] == b'\x7fELF\x02' and struct.unpack_from('<H',data,18)[0] == 183
-    assert sha256(z.read('libbgm-v06.so')).hexdigest() == '840d3aa7b3809cba5f546745d12418be7ddae5888b33372aee64f7b5db18ad26'
-    for method in ('boot','send','finishAudio'):
+    assert sha256(z.read('libbgm-val.so')).hexdigest() == '4fbde3ad345e0f04a3134d0d4fb3851639ac1a03702709caa47793df443591a1'
+    for method in ('boot','send','finishAudio','record'):
         assert ('Java_id_darvinct_bgm_NativeAudio_'+method).encode() in z.read('libvbgm.so')
 print('PASS ZIP, manifest, DEX, ARM64, mixer digest and JNI exports')

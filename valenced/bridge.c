@@ -1,6 +1,7 @@
 // ARM64 JNI adapter for the existing Voice BGM 0.6 module. No network access.
 #include <jni.h>
 #include <stddef.h>
+#include <stdint.h>
 typedef size_t Z;
 typedef unsigned char Byte;
 typedef void (*Reply)(void*,const Byte*,Z);
@@ -17,7 +18,9 @@ static void (*shutdownMixer)(void);
 static void *(*attach)(void*,void*,void**);
 static int (*detach)(void*);
 static void *installed[2];
-static int count,live;
+static int count;
+static _Atomic int live;
+static void (*recordPcm)(int,void*,int,int,int,int);
 static int bindAudio(Z ctx,void *target,void *replacement,void **original){
  if(count>=2)return -1;
  void *token=attach(target,replacement,original);
@@ -55,7 +58,8 @@ JNIEXPORT jint JNICALL Java_id_darvinct_bgm_NativeAudio_boot(JNIEnv*e,jobject c,
  int (*start)(const Api*)=dlsym(a,"sunbird_native_init");
  shutdownMixer=dlsym(a,"sunbird_native_unload");
  mixer=dlsym(a,"bgm");
- if(!start||!mixer||!shutdownMixer)return 14;
+ recordPcm=dlsym(a,"bgm_record");
+ if(!start||!mixer||!shutdownMixer||!recordPcm)return 14;
  const char *base=(*e)->GetStringUTFChars(e,dir,0);
  if(!base)return 15;
  Api api={1,(Z)base,0,bindAudio,0,home};
@@ -83,4 +87,31 @@ JNIEXPORT void JNICALL Java_id_darvinct_bgm_NativeAudio_finishAudio(JNIEnv *e,jo
  live=0;shutdownMixer();
  while(count)detach(installed[--count]);
  // Keep code mapped for already registered AAudio callbacks.
+}
+
+// Android AudioRecord.read returns bytes for direct buffers/byte[],
+// elements for short[]/float[]. No recording is retained.
+JNIEXPORT void JNICALL Java_id_darvinct_bgm_NativeAudio_record(JNIEnv*e,jobject self,
+ jobject data,jint unit,jint offset,jint countIn,jint session,jint rate,jint ch,jint format){
+ if(!live||!data||session<=0||rate<8000||rate>192000||ch<1||ch>2||
+    countIn<=0||offset<0||(format!=1&&format!=2))return;
+ int width=format==1?2:4;
+ if(unit!=0&&unit!=1&&unit!=width)return;
+ int bytes=unit?unit:1;
+ int frameBytes=ch*width;
+ if(countIn>32768*frameBytes||(countIn*bytes)%frameBytes)return;
+ int frames=countIn*bytes/frameBytes;
+ if(frames<=0||frames>32768)return;
+ if(!unit){
+  if(offset||(*e)->GetDirectBufferCapacity(e,data)<countIn)return;
+  void*buffer=(*e)->GetDirectBufferAddress(e,data);
+  if(buffer&&!((uintptr_t)buffer%width))recordPcm(session,buffer,frames,rate,ch,format);
+  return;
+ }
+ jsize size=(*e)->GetArrayLength(e,data);
+ if(offset>size-countIn||((Z)offset*unit)%width)return;
+ void*base=(*e)->GetPrimitiveArrayCritical(e,data,0);
+ if(!base)return;
+ recordPcm(session,(Byte*)base+(Z)offset*unit,frames,rate,ch,format);
+ (*e)->ReleasePrimitiveArrayCritical(e,data,base,0);
 }

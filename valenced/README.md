@@ -1,10 +1,10 @@
-# Voice BGM untuk Valenced • 0.1.2
+# Voice BGM untuk Valenced • 0.1.3
 
-Versi uji coba Android ARM64, Android 9+ dengan AAudio Voice Communication. Plugin ini menggunakan mixer Voice BGM 0.6.0 dari commit a2e6ddf. UI Android dan adapter JNI dibuat khusus untuk Valenced. Sunbird tidak diperlukan.
+Versi uji coba Android ARM64, Android 9+ dengan AAudio Voice Communication. Plugin ini mengadaptasi mixer Voice BGM 0.6.0 dari commit a2e6ddf. UI Android dan adapter JNI dibuat khusus untuk Valenced. Sunbird tidak diperlukan.
 
 ## Pasang
 
-1. Unduh [Voice-BGM-Valenced-v0.1.2.zip](https://raw.githubusercontent.com/darvinct/sunbird-voice-bgm/main/valenced/Voice-BGM-Valenced-v0.1.2.zip) dan biarkan tetap berbentuk ZIP.
+1. Unduh [Voice-BGM-Valenced-v0.1.3.zip](https://raw.githubusercontent.com/darvinct/sunbird-voice-bgm/main/valenced/Voice-BGM-Valenced-v0.1.3.zip) dan biarkan tetap berbentuk ZIP.
 2. Di Discord, buka Settings → Valenced → Plugins → Advanced → Install from file. Pilih ZIP, tinjau lalu aktifkan. Plugin native menjalankan kode di dalam proses Discord. Hanya pasang paket yang kamu percaya.
 3. Tutup penuh Discord dan buka lagi sebelum masuk VC. Jika plugin lain juga mengubah jalur mic, nonaktifkan dulu.
 4. Ketuk tombol ♫ BGM. Geser tombol untuk memindahkan posisinya. Tekan + MP3 dan pilih satu MP3 lokal hingga 16 MiB, maksimal 8 menit. Tunggu sampai judul muncul.
@@ -17,14 +17,28 @@ Versi uji coba Android ARM64, Android 9+ dengan AAudio Voice Communication. Plug
 - Geser posisi, Jeda, Stop, Ulangi lagu, Prev dan Next. Memilih lagu lain saat pemutaran aktif akan melanjutkan pemutaran jika input yang sama masih aktif.
 - Daftar lagu → judul → Hapus salinan hanya menghapus file dalam penyimpanan plugin. MP3 asli tetap ada. Koleksi Sunbird tidak ikut dipindahkan.
 - Salinan MP3 dan pengaturan ada di penyimpanan lokal plugin pada instalasi Discord tersebut. Akun lain di instalasi yang sama bisa mengaksesnya. Menghapus data aplikasi atau mencopot plugin dapat menghapus koleksi. Plugin tidak mengunggah file atau menyimpan rekaman mic. Discord menangani pengiriman suara campuran.
-- Status input mengikuti stream AAudio komunikasi di proses Discord, tidak mengetahui status mute, channel, atau penerima. Pemrosesan suara Discord bisa meredam musik. Jalur audio selain AAudio PCM16/float mono atau stereo dengan preset komunikasi belum didukung.
+- Status input mengikuti stream AAudio atau AudioRecord komunikasi di proses Discord, tidak mengetahui status mute, channel, atau penerima. Pemrosesan suara Discord bisa meredam musik. Jalur audio selain AAudio dan AudioRecord Java PCM16/float mono atau stereo dengan preset komunikasi belum didukung.
+
+## Jalur mic di 0.1.3
+
+Pasang sebagai pembaruan, pertahankan data lama, lalu tutup penuh dan buka ulang Valenced sebelum masuk VC. Tekan Cek jalur mic saat sudah di VC dan mic aktif. Status Mixer siap berarti modul telah dimuat. Lagu hanya bisa diputar jika ada frame mic komunikasi yang cocok. Dengar di HP mengikuti pemutaran VC.
+
+- A01 berarti belum ada input yang terdeteksi. Cek izin mic, unmute dan sambungkan ulang VC. A02 menunjukkan sumber AAudio lain. A03 menunjukkan dukungan AAudio parsial.
+- R01 berarti AudioRecord tidak terpasang. R02 menunjukkan sumber selain komunikasi. R03 berarti format tidak didukung dan R04 berarti ada kegagalan pemrosesan.
+- Mode Android dan mute sistem hanya petunjuk. Status VC Discord bisa berbeda. Kirim screenshot panel diagnostik jika input tetap tidak terdeteksi.
+- Jalur cadangan memproses hasil AudioRecord.read di proses Discord untuk sumber VOICE_COMMUNICATION. Tidak membuka atau merekam mic baru. AAudio mendapat prioritas. Pergantian jalur atau sesi menjeda lagu. Tekan Putar setelah input stabil.
+- Simulasi JNI menguji buffer langsung, byte, short dan float. Simulasi C menguji prioritas dan pergantian sesi. Penggunaan AudioRecord di Valenced pada HP belum terverifikasi.
 
 ## Implementasi dan verifikasi
 
-Target API [Valenced c9c5fcdd](https://github.com/Valenced/valenced/tree/c9c5fcdd0e0a788b4568d086a79ffae6430d6be8). Valenced memuat plugin.jar melalui dist.android. Player.java menggunakan PluginBuilder dan PluginScope serta pemilih dokumen Android. Callback pemilih diperiksa berdasarkan activity dan kode permintaan, lalu dilepas. bridge.c menghubungkan adapter dengan libbgm-v06.so dan ShadowHook 2.0.1 dari com.bytedance.android:shadowhook (lisensi MIT di NOTICE.txt dalam ZIP). Tidak ada unduhan kode saat plugin berjalan.
+Target API [Valenced c9c5fcdd](https://github.com/Valenced/valenced/tree/c9c5fcdd0e0a788b4568d086a79ffae6430d6be8). Valenced memuat plugin.jar melalui dist.android. Player.java menggunakan PluginBuilder dan PluginScope serta pemilih dokumen Android. Callback pemilih diperiksa berdasarkan activity dan kode permintaan, lalu dilepas. bridge.c menghubungkan adapter dengan libbgm-val.so dan ShadowHook 2.0.1 dari com.bytedance.android:shadowhook (lisensi MIT di NOTICE.txt dalam ZIP). Tidak ada unduhan kode saat plugin berjalan.
 
-Kompilasi Java menggunakan deklarasi subset API Valenced sesuai tanda tangan Kotlin, Kotlin stdlib 2.2.0, Xposed API 82 dan API Android 28 (android-all). D8 8.5.35 menghasilkan DEX min-api 28. Hanya kelas id.darvinct.bgm yang dikemas. Modul JNI dikompilasi silang dengan Zig cc 0.13 untuk aarch64-linux-android menggunakan stub link libc dan libdl. Untuk build ulang gunakan NDK, sertakan plugin.jar berisi classes.dex, manifest.json, libvbgm.so, libbgm-v06.so dari induk repo, audio.jar berisi DEX khusus NativeAudio, libshadowhook.so dan libshadowhook_nothing.so dari jni/arm64-v8a AAR serta pemberitahuan lisensi di root ZIP.
+Kompilasi Java menggunakan deklarasi subset API Valenced sesuai tanda tangan Kotlin, Kotlin stdlib 2.2.0, Xposed API 82 dan API Android 28 (android-all). D8 8.5.35 menghasilkan DEX min-api 28. Hanya kelas id.darvinct.bgm yang dikemas. Modul JNI dikompilasi silang dengan Zig cc 0.13 untuk aarch64-linux-android menggunakan stub link libc dan libdl. Untuk build ulang gunakan NDK, sertakan plugin.jar berisi classes.dex, manifest.json, libvbgm.so, libbgm-val.so dari mixer.c di folder ini, audio.jar berisi DEX khusus NativeAudio, libshadowhook.so dan libshadowhook_nothing.so dari jni/arm64-v8a AAR serta pemberitahuan lisensi di root ZIP.
 
+Ambil minimp3.h dari [lieff/minimp3](https://github.com/lieff/minimp3/tree/928adbca79502dbeb4cd6dc8194c31c36228e221) sebelum build mixer dan tes C.
+
+    clang -O2 test-input.c -ldl -o test-input && ./test-input
+    aarch64-linux-android28-clang -shared -fPIC -O2 -fvisibility=hidden -Wl,--version-script=mixer.map -Wl,-z,max-page-size=16384 mixer.c -ldl -o libbgm-val.so
     aarch64-linux-android28-clang -shared -fPIC -O2 -fvisibility=hidden -Wl,--version-script=exports.map -Wl,-z,max-page-size=16384 bridge.c -ldl -o libvbgm.so
     python3 verify.py
 

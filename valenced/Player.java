@@ -21,9 +21,61 @@ public final class Player implements Application.ActivityLifecycleCallbacks {
     public interface Audio {
         int boot(String hooks,String audio,String directory);
         String send(String command);
+        void record(Object data,int unit,int offset,int count,int session,int rate,int channels,int format);
         void finishAudio();
     }
     private Audio engine;
+    private volatile String recordStatus="AudioRecord belum terbaca";
+    private volatile long recordAt;
+    private Set<XC_MethodHook.Unhook> recordHooks=Collections.emptySet();
+    private void installRecord(){
+        try{
+            recordHooks=XposedBridge.hookAllMethods(android.media.AudioRecord.class,"read",new RecordListener());
+            if(recordHooks==null||recordHooks.isEmpty())recordStatus="R01 • AudioRecord tidak terpasang";
+        }catch(Throwable ignored){recordStatus="R01 • AudioRecord tidak tersedia";}
+    }
+    private void removeRecord(){
+        if(recordHooks!=null)for(XC_MethodHook.Unhook u:recordHooks)try{u.unhook();}catch(Throwable ignored){}
+        recordHooks=Collections.emptySet();
+    }
+    private final class RecordListener extends XC_MethodHook {
+        // A short overload can call the readMode overload. Only mix the outer read.
+        private final ThreadLocal<Integer> depth=new ThreadLocal<>();
+        protected void beforeHookedMethod(MethodHookParam p){
+            Integer d=depth.get();depth.set(d==null?1:d+1);
+        }
+        protected void afterHookedMethod(MethodHookParam p){
+            Integer d=depth.get();
+            if(d==null)return;
+            if(d>1){depth.set(d-1);return;}
+            depth.remove();
+            if(dead||!ready||p.hasThrowable()||!(p.getResult() instanceof Integer))return;
+            int n=(Integer)p.getResult();
+            if(n<=0)return;
+            try{
+                android.media.AudioRecord rec=(android.media.AudioRecord)p.thisObject;
+                if(rec.getAudioSource()!=android.media.MediaRecorder.AudioSource.VOICE_COMMUNICATION){
+                    recordStatus="R02 • Sumber bukan mic komunikasi";recordAt=System.nanoTime();return;
+                }
+                int enc=rec.getAudioFormat(),ch=rec.getChannelCount(),rate=rec.getSampleRate(),id=rec.getAudioSessionId();
+                int fmt=enc==android.media.AudioFormat.ENCODING_PCM_16BIT?1:enc==android.media.AudioFormat.ENCODING_PCM_FLOAT?2:0;
+                Object buf=p.args[0];
+                int unit=buf instanceof byte[]?1:buf instanceof short[]?2:buf instanceof float[]?4:
+                    buf instanceof java.nio.ByteBuffer&&((java.nio.ByteBuffer)buf).isDirect()&&!((java.nio.ByteBuffer)buf).isReadOnly()?0:-1;
+                if(unit<0||fmt==0||id<=0||ch<1||ch>2||rate<8000||rate>192000||unit>1&&unit!=fmt*2){
+                    recordStatus="R03 • Format AudioRecord tidak didukung";recordAt=System.nanoTime();return;
+                }
+                recordStatus="AudioRecord terbaca";recordAt=System.nanoTime();
+                engine.record(buf,unit,unit==0?0:(Integer)p.args[1],n,id,rate,ch,fmt);
+            }catch(Throwable ignored){recordStatus="R04 • AudioRecord gagal diproses";recordAt=System.nanoTime();}
+        }
+    }
+    private String routeStatus(){
+        String route=send("I");
+        if(route.equals("AAudio")||route.equals("AudioRecord"))return route+" • "+send("?");
+        String extra=recordAt==0||System.nanoTime()-recordAt<1500000000L?recordStatus:"AudioRecord terhenti";
+        return send("?")+" • "+extra;
+    }
     private String send(String command){return engine.send(command);}
     private int loadEngine(File dir) throws Exception {
         if(engine==null){
@@ -39,7 +91,7 @@ public final class Player implements Application.ActivityLifecycleCallbacks {
             engine=(Audio)implementation.getConstructor().newInstance();
         }
         return engine.boot(new File(dir,"libshadowhook.so").getAbsolutePath(),
-            new File(dir,"libbgm-v06.so").getAbsolutePath(),store.getAbsolutePath());
+            new File(dir,"libbgm-val.so").getAbsolutePath(),store.getAbsolutePath());
     }
     private final Handler main=new Handler(Looper.getMainLooper());
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
@@ -122,6 +174,7 @@ public final class Player implements Application.ActivityLifecycleCallbacks {
             nativeStarted=true;
             send("V"+number("vc",15,100));send("G"+(char)(35+number("hp",25,80)));
             send(flag("loop")?"L1":"L0");send(flag("monitor")?"M1":"M0");
+            installRecord();
             ready=true;
         }catch(Throwable e){
             if(e instanceof java.lang.reflect.InvocationTargetException&&e.getCause()!=null)e=e.getCause();
@@ -156,7 +209,7 @@ public final class Player implements Application.ActivityLifecycleCallbacks {
         dead=true;
         if(ready)halt("S");
         main.post(()->{detach();if(app!=null)app.unregisterActivityLifecycleCallbacks(this);});
-        worker.execute(()->{if(nativeStarted){ready=false;engine.finishAudio();nativeStarted=false;}});
+        worker.execute(()->{removeRecord();if(nativeStarted){ready=false;engine.finishAudio();nativeStarted=false;}});
         worker.shutdown();
     }
     private void message(String s){
@@ -376,8 +429,7 @@ public final class Player implements Application.ActivityLifecycleCallbacks {
                         position.setMax(Math.max(1,duration));position.setProgress(at);
                         time.setText(clock(at)+" / "+clock(duration));
                     }
-                    String info=send("?");
-                    state.setText("0".equals(q[2])||"2".equals(q[2])?"Mixer siap • "+info:info);
+                    state.setText(routeStatus());
                     title.setText(prefs.getProperty(name(loaded),"Pilih MP3 • maks. 16 MiB / 8 menit"));
                 }
             }else if(visible)state.setText(busy?"Menyiapkan MP3…":"Mixer belum siap");
@@ -430,7 +482,7 @@ public final class Player implements Application.ActivityLifecycleCallbacks {
         if(dead||destroyed(activity))return;
         if(!ready){
             if(diagnostics!=null&&diagnostics.isShowing())return;
-            AlertDialog.Builder dialog=new AlertDialog.Builder(activity).setTitle("Voice BGM • 0.1.2")
+            AlertDialog.Builder dialog=new AlertDialog.Builder(activity).setTitle("Voice BGM • 0.1.3")
                 .setMessage(starting?"Menyiapkan mixer…":failure)
                 .setNegativeButton("Tutup",null);
             if(!starting)dialog.setPositiveButton("Coba lagi",(d,i)->startMixer());
@@ -450,8 +502,18 @@ public final class Player implements Application.ActivityLifecycleCallbacks {
         });
         r=row(root);button(r,"Prev",()->skip(-1));button(r,"Putar",()->{
             if(loaded.isEmpty()){library();return;}
-            String reply=send("P");message("waiting".equals(reply)?send("?"):reply);
+            String reply=send("P");message("waiting".equals(reply)?routeStatus():reply);
         });button(r,"Jeda",true,()->halt("H"));button(r,"Stop",true,()->halt("S"));button(r,"Next",()->skip(1));
+        button(row(root),"Cek jalur mic • v0.1.3",()->{
+            if(activity==null||dead)return;
+            String details=send("I")+"\n"+recordStatus+"\n"+send("?");
+            try{
+                android.media.AudioManager am=(android.media.AudioManager)activity.getSystemService(Context.AUDIO_SERVICE);
+                details+="\nMode Android "+am.getMode()+" • Mute sistem "+(am.isMicrophoneMute()?"ya":"tidak");
+            }catch(Exception ignored){}
+            new AlertDialog.Builder(activity).setTitle("Input Voice BGM").setMessage(details+"\n\nJika mic belum terdeteksi, keluar dan masuk ulang VC setelah mixer siap. Pastikan izin mic aktif dan unmute.")
+                .setPositiveButton("Tutup",null).show();
+        });
         slider(root,"vc","Volume ke VC",100,15);
         toggle(root,"loop","Ulangi lagu","L");toggle(root,"monitor","Dengar di HP • pakai headset","M");
         slider(root,"hp","Volume HP",80,25);
