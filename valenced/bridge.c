@@ -36,16 +36,21 @@ static void *openPath(JNIEnv *e,jstring path){
  (*e)->ReleaseStringUTFChars(e,path,p);
  return handle;
 }
-JNIEXPORT jint JNICALL Java_id_darvinct_bgm_Player_boot(JNIEnv*e,jclass c,jstring sh,jstring audio,jstring dir){
+JNIEXPORT jint JNICALL Java_id_darvinct_bgm_NativeAudio_boot(JNIEnv*e,jobject c,jstring sh,jstring audio,jstring dir){
  if(live)return 0;
- void *lib=openPath(e,sh);
+ static void *lib;
+ if(!lib)lib=openPath(e,sh);
  if(!lib)return 11;
  int (*init)(int,_Bool)=dlsym(lib,"shadowhook_init");
  int (*mode)(void)=dlsym(lib,"shadowhook_get_mode");
  attach=dlsym(lib,"shadowhook_hook_func_addr");
  detach=dlsym(lib,"shadowhook_unhook");
- if(!init||!mode||!attach||!detach||init(1,0)||mode()!=1)return 12;
- void *a=openPath(e,audio);
+ if(!init||!mode||!attach||!detach)return 20;
+ int result=init(1,0);
+ if(result!=0)return 100+result;
+ if(mode()!=1)return 21;
+ static void *a;
+ if(!a)a=openPath(e,audio);
  if(!a)return 13;
  int (*start)(const Api*)=dlsym(a,"sunbird_native_init");
  shutdownMixer=dlsym(a,"sunbird_native_unload");
@@ -64,7 +69,7 @@ static void answer(void *slot,const Byte *text,Z n){
  for(Z i=0;i<n;i++)out[i]=text[i];
  out[n]=0;
 }
-JNIEXPORT jstring JNICALL Java_id_darvinct_bgm_Player_send(JNIEnv *e,jclass c,jstring arg){
+JNIEXPORT jstring JNICALL Java_id_darvinct_bgm_NativeAudio_send(JNIEnv *e,jobject c,jstring arg){
  char result[512]={0};
  if(!live)return (*e)->NewStringUTF(e,"Mixer nonaktif");
  const char *cmd=(*e)->GetStringUTFChars(e,arg,0);
@@ -73,7 +78,7 @@ JNIEXPORT jstring JNICALL Java_id_darvinct_bgm_Player_send(JNIEnv *e,jclass c,js
  (*e)->ReleaseStringUTFChars(e,arg,cmd);
  return (*e)->NewStringUTF(e,result);
 }
-JNIEXPORT void JNICALL Java_id_darvinct_bgm_Player_finishAudio(JNIEnv *e,jclass c){
+JNIEXPORT void JNICALL Java_id_darvinct_bgm_NativeAudio_finishAudio(JNIEnv *e,jobject c){
  if(!live)return;
  live=0;shutdownMixer();
  while(count)detach(installed[--count]);

@@ -1,10 +1,10 @@
-# Voice BGM untuk Valenced • 0.1.1
+# Voice BGM untuk Valenced • 0.1.2
 
 Versi uji coba Android ARM64, Android 9+ dengan AAudio Voice Communication. Plugin ini menggunakan mixer Voice BGM 0.6.0 dari commit a2e6ddf. UI Android dan adapter JNI dibuat khusus untuk Valenced. Sunbird tidak diperlukan.
 
 ## Pasang
 
-1. Unduh [Voice-BGM-Valenced-v0.1.1.zip](https://raw.githubusercontent.com/darvinct/sunbird-voice-bgm/main/valenced/Voice-BGM-Valenced-v0.1.1.zip) dan biarkan tetap berbentuk ZIP.
+1. Unduh [Voice-BGM-Valenced-v0.1.2.zip](https://raw.githubusercontent.com/darvinct/sunbird-voice-bgm/main/valenced/Voice-BGM-Valenced-v0.1.2.zip) dan biarkan tetap berbentuk ZIP.
 2. Di Discord, buka Settings → Valenced → Plugins → Advanced → Install from file. Pilih ZIP, tinjau lalu aktifkan. Plugin native menjalankan kode di dalam proses Discord. Hanya pasang paket yang kamu percaya.
 3. Tutup penuh Discord dan buka lagi sebelum masuk VC. Jika plugin lain juga mengubah jalur mic, nonaktifkan dulu.
 4. Ketuk tombol ♫ BGM. Geser tombol untuk memindahkan posisinya. Tekan + MP3 dan pilih satu MP3 lokal hingga 16 MiB, maksimal 8 menit. Tunggu sampai judul muncul.
@@ -21,14 +21,22 @@ Versi uji coba Android ARM64, Android 9+ dengan AAudio Voice Communication. Plug
 
 ## Implementasi dan verifikasi
 
-Target API [Valenced c9c5fcdd](https://github.com/Valenced/valenced/tree/c9c5fcdd0e0a788b4568d086a79ffae6430d6be8). Valenced memuat plugin.jar melalui dist.android. Player.java menggunakan PluginBuilder dan PluginScope serta pemilih dokumen Android. Callback pemilih diperiksa berdasarkan activity dan kode permintaan, lalu dilepas. bridge.c menghubungkan adapter dengan libbgm-v06.so dan ShadowHook 1.1.1 dari com.bytedance.android:shadowhook (lisensi MIT di NOTICE.txt dalam ZIP). Tidak ada unduhan kode saat plugin berjalan.
+Target API [Valenced c9c5fcdd](https://github.com/Valenced/valenced/tree/c9c5fcdd0e0a788b4568d086a79ffae6430d6be8). Valenced memuat plugin.jar melalui dist.android. Player.java menggunakan PluginBuilder dan PluginScope serta pemilih dokumen Android. Callback pemilih diperiksa berdasarkan activity dan kode permintaan, lalu dilepas. bridge.c menghubungkan adapter dengan libbgm-v06.so dan ShadowHook 2.0.1 dari com.bytedance.android:shadowhook (lisensi MIT di NOTICE.txt dalam ZIP). Tidak ada unduhan kode saat plugin berjalan.
 
-Kompilasi Java menggunakan deklarasi subset API Valenced sesuai tanda tangan Kotlin, Kotlin stdlib 2.2.0, Xposed API 82 dan API Android 28 (android-all). D8 8.5.35 menghasilkan DEX min-api 28. Hanya kelas id.darvinct.bgm yang dikemas. Modul JNI dikompilasi silang dengan Zig cc 0.13 untuk aarch64-linux-android menggunakan stub link libc dan libdl. Untuk build ulang gunakan NDK, sertakan plugin.jar berisi classes.dex, manifest.json, libvbgm.so, libbgm-v06.so dari induk repo, libshadowhook.so dari jni/arm64-v8a AAR serta pemberitahuan lisensi di root ZIP.
+Kompilasi Java menggunakan deklarasi subset API Valenced sesuai tanda tangan Kotlin, Kotlin stdlib 2.2.0, Xposed API 82 dan API Android 28 (android-all). D8 8.5.35 menghasilkan DEX min-api 28. Hanya kelas id.darvinct.bgm yang dikemas. Modul JNI dikompilasi silang dengan Zig cc 0.13 untuk aarch64-linux-android menggunakan stub link libc dan libdl. Untuk build ulang gunakan NDK, sertakan plugin.jar berisi classes.dex, manifest.json, libvbgm.so, libbgm-v06.so dari induk repo, audio.jar berisi DEX khusus NativeAudio, libshadowhook.so dan libshadowhook_nothing.so dari jni/arm64-v8a AAR serta pemberitahuan lisensi di root ZIP.
 
     aarch64-linux-android28-clang -shared -fPIC -O2 -fvisibility=hidden -Wl,--version-script=exports.map -Wl,-z,max-page-size=16384 bridge.c -ldl -o libvbgm.so
     python3 verify.py
 
 Tes host Linux mencakup mixer, penyimpanan dan pemanggilan JNI dengan simbol audio simulasi. Belum diuji di perangkat fisik, loader Valenced yang terpasang, atau VC sungguhan. Kompatibilitas versi Valenced dan perangkat perlu dikonfirmasi.
+
+## Perbaikan 0.1.2
+
+ZIP sebelumnya melewatkan libshadowhook_nothing.so yang diminta ShadowHook saat inisialisasi. Versi ini menyertakan kedua pustaka ARM64 dari AAR 2.0.1. NativeAudio.java dikompilasi terpisah dalam audio.jar, hanya sekali. Player.java memuatnya dengan DexClassLoader yang mencari pustaka di direktori plugin. Helper harus tersedia saat inisialisasi dan tidak dimuat lebih dulu.
+
+Pasang pembaruan langsung di atas v0.1.1, lalu setelah keluar dari panggilan tutup penuh Discord dan buka lagi sebelum masuk VC. Tidak perlu menghapus data atau koleksi. Kode M12 lama tidak membuktikan ada konflik. M16–M19 menandai masalah paket atau lokasi file, M20–M21 menandai API atau mode, dan M100 ditambah nomor kesalahan asli menandai kegagalan inisialisasi ShadowHook. Contohnya M112 berarti inisialisasi linker gagal. Proses perlu dimulai ulang setelah memperbarui modul.
+
+Tes JVM dengan pustaka simulasi memeriksa jalur pemuatan, kegagalan tanpa berkas pendamping, percobaan ulang, M112 dan M21. Verifikasi ZIP memeriksa hash kedua pustaka dan pemisahan DEX. Belum diuji di Android fisik.
 
 ## Perbaikan 0.1.1
 

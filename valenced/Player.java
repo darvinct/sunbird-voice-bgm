@@ -18,9 +18,29 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ExecutorService;
 
 public final class Player implements Application.ActivityLifecycleCallbacks {
-    private static synchronized native int boot(String hooks,String audio,String directory);
-    private static synchronized native String send(String s);
-    private static synchronized native void finishAudio();
+    public interface Audio {
+        int boot(String hooks,String audio,String directory);
+        String send(String command);
+        void finishAudio();
+    }
+    private Audio engine;
+    private String send(String command){return engine.send(command);}
+    private int loadEngine(File dir) throws Exception {
+        if(engine==null){
+            File jar=new File(dir,"audio.jar");
+            if(!jar.isFile()||(!jar.setReadOnly()&&jar.canWrite()))return 16;
+            if(!new File(dir,"libshadowhook_nothing.so").isFile())return 17;
+            dalvik.system.DexClassLoader loader=new dalvik.system.DexClassLoader(
+                jar.getAbsolutePath(),null,dir.getAbsolutePath(),Player.class.getClassLoader());
+            String helper=loader.findLibrary("shadowhook_nothing");
+            if(helper==null||!new File(helper).getCanonicalFile().equals(new File(dir,"libshadowhook_nothing.so").getCanonicalFile()))return 18;
+            Class<?> implementation=loader.loadClass("id.darvinct.bgm.NativeAudio");
+            if(implementation.getClassLoader()!=loader)return 19;
+            engine=(Audio)implementation.getConstructor().newInstance();
+        }
+        return engine.boot(new File(dir,"libshadowhook.so").getAbsolutePath(),
+            new File(dir,"libbgm-v06.so").getAbsolutePath(),store.getAbsolutePath());
+    }
     private final Handler main=new Handler(Looper.getMainLooper());
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private final Properties prefs=new Properties();
@@ -78,11 +98,17 @@ public final class Player implements Application.ActivityLifecycleCallbacks {
         switch(code){
             case 2:return "AAudio tidak tersedia.";
             case 3:return "API mic tidak lengkap. Perlu Android 9+.";
-            case 4:return "Jalur AAudio gagal dipasang. Matikan plugin mic lain dan keluar VC.";
+            case 4:return "Input AAudio tidak bisa disiapkan. Keluar VC lalu coba lagi.";
             case 11:return "Modul ShadowHook gagal dimuat.";
-            case 12:return "ShadowHook gagal aktif atau bentrok dengan plugin lain.";
+            case 16:return "audio.jar tidak siap. Perbarui ZIP dan mulai ulang Discord.";
+            case 17:return "File pendamping ShadowHook tidak ada. Pasang ZIP lengkap.";
+            case 18:return "Android tidak menemukan pustaka pendamping di folder plugin.";
+            case 19:return "Versi modul audio tercampur. Tutup penuh Discord.";
+            case 20:return "API ShadowHook tidak lengkap. Cek versi ZIP.";
+            case 21:return "Mode ShadowHook tidak cocok. Mulai ulang Discord.";
+            case 112:return "ShadowHook 12 • Pemuatan pustaka Android gagal. Tutup penuh Discord dan buka lagi.";
             case 13:case 14:return "Modul audio rusak atau tidak kompatibel.";
-            default:return "Mixer tidak bisa dimulai.";
+            default:return code>=100?"ShadowHook gagal dimulai • kode "+(code-100)+". Mulai ulang Discord.":"Mixer tidak bisa dimulai.";
         }
     }
     private void init(File dir){
@@ -91,16 +117,14 @@ public final class Player implements Application.ActivityLifecycleCallbacks {
             if(settings.isFile())try(InputStream in=new FileInputStream(settings)){prefs.load(in);}
             catch(IOException|IllegalArgumentException ignored){prefs.clear();message("Preferensi rusak. Memakai setelan awal.");}
             if(dead)return;
-            File so=new File(dir,"libvbgm.so");
-            so.setReadOnly();
-            System.load(so.getAbsolutePath());
-            int rc=boot(new File(dir,"libshadowhook.so").getPath(),new File(dir,"libbgm-v06.so").getPath(),store.getPath());
+            int rc=loadEngine(dir);
             if(rc!=0){failure="M"+rc+" • "+explain(rc);return;}
             nativeStarted=true;
             send("V"+number("vc",15,100));send("G"+(char)(35+number("hp",25,80)));
             send(flag("loop")?"L1":"L0");send(flag("monitor")?"M1":"M0");
             ready=true;
         }catch(Throwable e){
+            if(e instanceof java.lang.reflect.InvocationTargetException&&e.getCause()!=null)e=e.getCause();
             failure="M01 • "+e.getClass().getSimpleName()+" • Periksa ZIP ARM64 dan mulai ulang Discord.";
         }finally{
             starting=false;
@@ -132,7 +156,7 @@ public final class Player implements Application.ActivityLifecycleCallbacks {
         dead=true;
         if(ready)halt("S");
         main.post(()->{detach();if(app!=null)app.unregisterActivityLifecycleCallbacks(this);});
-        worker.execute(()->{if(nativeStarted){ready=false;finishAudio();nativeStarted=false;}});
+        worker.execute(()->{if(nativeStarted){ready=false;engine.finishAudio();nativeStarted=false;}});
         worker.shutdown();
     }
     private void message(String s){
@@ -406,7 +430,7 @@ public final class Player implements Application.ActivityLifecycleCallbacks {
         if(dead||destroyed(activity))return;
         if(!ready){
             if(diagnostics!=null&&diagnostics.isShowing())return;
-            AlertDialog.Builder dialog=new AlertDialog.Builder(activity).setTitle("Voice BGM • 0.1.1")
+            AlertDialog.Builder dialog=new AlertDialog.Builder(activity).setTitle("Voice BGM • 0.1.2")
                 .setMessage(starting?"Menyiapkan mixer…":failure)
                 .setNegativeButton("Tutup",null);
             if(!starting)dialog.setPositiveButton("Coba lagi",(d,i)->startMixer());

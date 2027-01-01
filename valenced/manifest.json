@@ -2,7 +2,7 @@
   "format": 1,
   "id": "id.darvinct.voicebgm",
   "name": "Voice BGM",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "author": "darvinct",
   "description": "Pemutar MP3 lokal untuk mic VC • Android ARM64 • eksperimental",
   "dependencies": {"valenced.api": {}, "discord": {}},

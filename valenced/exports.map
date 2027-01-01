@@ -1,1 +1,1 @@
-{global: Java_id_darvinct_bgm_Player_*; local: *;};
+{global: Java_id_darvinct_bgm_NativeAudio_*; local: *;};
