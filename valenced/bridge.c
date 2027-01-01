@@ -82,9 +82,10 @@ JNIEXPORT jstring JNICALL Java_id_darvinct_bgm_NativeAudio_send(JNIEnv *e,jobjec
  (*e)->ReleaseStringUTFChars(e,arg,cmd);
  return (*e)->NewStringUTF(e,result);
 }
+static void closeCamera(void);
 JNIEXPORT void JNICALL Java_id_darvinct_bgm_NativeAudio_finishAudio(JNIEnv *e,jobject c){
  if(!live)return;
- live=0;shutdownMixer();
+ live=0;shutdownMixer();closeCamera();
  while(count)detach(installed[--count]);
  // Keep code mapped for already registered AAudio callbacks.
 }
@@ -124,4 +125,62 @@ JNIEXPORT jstring JNICALL Java_id_darvinct_bgm_NativeAudio_stage(JNIEnv *e,jobje
  (*e)->GetStringRegion(e,arg,0,1,&cmd);
  if(cmd!='D'&&cmd!='F'&&cmd!='K'&&cmd!='R')return 0;
  return Java_id_darvinct_bgm_NativeAudio_send(e,c,arg);
+}
+
+// Independent registrations. A failed camera init rolls back only video.
+static void *cameraTokens[24];
+static int videoCount;
+static _Atomic int cameraReady;
+static void (*shutdownCamera)(void);
+static void (*videoCmd)(const Byte*,Z,Reply,void*);
+static int (*appendVideo)(const Byte*,Z);
+static int bindCamera(Z ctx,void *target,void *replacement,void **original){
+ if(videoCount>=24)return -1;
+ void *token=attach(target,replacement,original);
+ if(!token)return -1;
+ cameraTokens[videoCount++]=token;
+ return 0;
+}
+static void closeCamera(void){
+ if(cameraReady){
+  cameraReady=0;
+  shutdownCamera();
+ }
+ while(videoCount)detach(cameraTokens[--videoCount]);
+}
+JNIEXPORT jint JNICALL Java_id_darvinct_bgm_NativeAudio_cameraBoot(JNIEnv*e,jobject c,jstring path){
+ if(cameraReady)return 0;
+ if(!live||!attach||!detach)return 10;
+ static void *module;
+ if(!module)module=openPath(e,path);
+ if(!module)return 11;
+ int (*start)(const Api*)=dlsym(module,"sunbird_native_init");
+ shutdownCamera=dlsym(module,"sunbird_native_unload");
+ videoCmd=dlsym(module,"vcam");
+ appendVideo=dlsym(module,"vcam_append");
+ if(!start||!shutdownCamera||!videoCmd||!appendVideo)return 12;
+ Api api={1,0,0,bindCamera,0,0};
+ int rc=start(&api);
+ if(rc){
+  int fail=rc==4?100+videoCount:rc;
+  closeCamera();return fail;
+ }
+ cameraReady=1;return 0;
+}
+JNIEXPORT jstring JNICALL Java_id_darvinct_bgm_NativeAudio_camera(JNIEnv *e,jobject c,jstring arg){
+ if(!cameraReady)return (*e)->NewStringUTF(e,"Kamera belum siap");
+ char result[512]={0};
+ const char *cmd=(*e)->GetStringUTFChars(e,arg,0);
+ if(!cmd)return 0;
+ videoCmd((const Byte*)cmd,strlen(cmd),answer,result);
+ (*e)->ReleaseStringUTFChars(e,arg,cmd);
+ return (*e)->NewStringUTF(e,result);
+}
+JNIEXPORT jint JNICALL Java_id_darvinct_bgm_NativeAudio_appendVideo(JNIEnv*e,jobject c,jbyteArray data,jint n){
+ if(!cameraReady||!data||n<=0||n>65536||n>(*e)->GetArrayLength(e,data))return -1;
+ jbyte *p=(*e)->GetByteArrayElements(e,data,0);
+ if(!p)return -2;
+ int rc=appendVideo((Byte*)p,(Z)n);
+ (*e)->ReleaseByteArrayElements(e,data,p,JNI_ABORT);
+ return rc;
 }

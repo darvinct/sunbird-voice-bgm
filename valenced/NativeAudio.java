@@ -8,5 +8,8 @@ public final class NativeAudio implements Player.Audio {
     public native void record(Object data,int unit,int offset,int count,int session,int rate,int channels,int format);
     public synchronized native String send(String command);
     public native String stage(String command);
+    public native int cameraBoot(String path);
+    public native String camera(String command);
+    public native int appendVideo(byte[] data,int n);
     public synchronized native void finishAudio();
 }

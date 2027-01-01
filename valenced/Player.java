@@ -23,6 +23,9 @@ public final class Player implements Application.ActivityLifecycleCallbacks {
         String send(String command);
         String stage(String command);
         void record(Object data,int unit,int offset,int count,int session,int rate,int channels,int format);
+        int cameraBoot(String path);
+        String camera(String command);
+        int appendVideo(byte[] data,int n);
         void finishAudio();
     }
     private Audio engine;
@@ -220,8 +223,12 @@ public final class Player implements Application.ActivityLifecycleCallbacks {
         dead=true;
         if(ready)halt("S");
         main.post(()->{detach();if(app!=null)app.unregisterActivityLifecycleCallbacks(this);});
-        worker.execute(()->{removeRecord();if(nativeStarted){ready=false;engine.finishAudio();nativeStarted=false;}});
-        worker.shutdown();
+        main.removeCallbacks(videoTick);
+        videoWorker.execute(()->{
+            worker.execute(()->{removeRecord();if(nativeStarted){ready=false;engine.finishAudio();nativeStarted=false;}});
+            worker.shutdown();
+        });
+        videoWorker.shutdown();
     }
     private void message(String s){
         main.post(()->{if(!dead&&activity!=null)Toast.makeText(activity,s,Toast.LENGTH_LONG).show();});
@@ -291,6 +298,7 @@ public final class Player implements Application.ActivityLifecycleCallbacks {
     private void detach(){
         main.removeCallbacks(tick);unpick();
         stopProgress();
+        if(cameraPanel!=null){cameraPanel.dismiss();dropCameraPanel();}
         if(panel!=null)panel.dismiss();
         if(diagnostics!=null){diagnostics.dismiss();diagnostics=null;}
         if(dock!=null&&dock.getParent() instanceof ViewGroup)((ViewGroup)dock.getParent()).removeView(dock);
@@ -309,8 +317,9 @@ public final class Player implements Application.ActivityLifecycleCallbacks {
     public void onActivityCreated(Activity a,Bundle b){}
     public void onActivitySaveInstanceState(Activity a,Bundle b){}
     private void unpick(){if(resultHook!=null){resultHook.unhook();resultHook=null;}}
-    private void pick(){
-        if(busy||resultHook!=null||dead)return;
+    private void pick(){pick(false);}
+    private void pick(boolean video){
+        if((video?videoBusy:busy)||resultHook!=null||dead)return;
         try{
             Method method=null;
             for(Class<?> k=activity.getClass();k!=null;k=k.getSuperclass()){
@@ -323,11 +332,11 @@ public final class Player implements Application.ActivityLifecycleCallbacks {
                     unpick();
                     Intent data=(Intent)p.args[2];
                     if(!dead&&(int)p.args[1]==Activity.RESULT_OK&&data!=null&&data.getData()!=null)
-                        load("",data.getData());
+                        {if(video)loadVideo(data.getData());else load("",data.getData());}
                 }
             });
             activity.startActivityForResult(new Intent("android.intent.action.OPEN_DOCUMENT")
-                .addCategory(Intent.CATEGORY_OPENABLE).setType("audio/*"),PICK);
+                .addCategory(Intent.CATEGORY_OPENABLE).setType(video?"video/mp4":"audio/*"),PICK);
         }catch(Throwable e){unpick();message("Pemilih file gagal • "+e.getClass().getSimpleName());}
     }
     private static String name(String key){return "song."+key;}
@@ -442,7 +451,7 @@ public final class Player implements Application.ActivityLifecycleCallbacks {
                 if(dead||busy)return;
                 queueStatus(true);
                 String r=send("X"+key);if(!"ok".equals(r)){message(r);return;}
-                if(key.equals(loaded)){send("Z");loaded="";}
+                if(key.equals(loaded)){unlink();send("Z");loaded="";}
                 prefs.remove(name(key));persist();
              }).show();
         }).show();
@@ -547,7 +556,7 @@ public final class Player implements Application.ActivityLifecycleCallbacks {
         b.setTextColor(INK);b.setSingleLine();b.setMinWidth(0);b.setMinimumWidth(0);
         b.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
         b.setPadding(0,0,0,0);b.setStateListAnimator(null);
-        boolean primary=label.equals("Putar");
+        boolean primary=label.equals("Putar")||label.equals("Aktifkan kamera virtual");
         b.setBackground(new android.graphics.drawable.RippleDrawable(
             android.content.res.ColorStateList.valueOf(0x40ffffff),
             shape(primary?0xff6959df:0xff30313f,14),null));
@@ -638,11 +647,237 @@ public final class Player implements Application.ActivityLifecycleCallbacks {
                 .setDuration(135).withEndAction(()->{if(isShowing())super.cancel();}).start();
         }
     }
+    // The camera is opt-in and loaded only after the video picker returns.
+    private final ExecutorService videoWorker=Executors.newSingleThreadExecutor();
+    private volatile boolean camLoaded,videoBusy;
+    private boolean videoReady,armed,follow,ownsSong,attempted;
+    private long linkDeadline;
+    private String videoLabel="",videoError="";
+    private Dialog cameraPanel;
+    private TextView videoName,videoState,linkState;
+    private Button armButton,linkButton,selectVideo,clearVideo;
+    private String cameraOption(String key){
+        if(key.equals("A"))return "A"+number("camera.A",4,4);
+        boolean on=prefs.getProperty("camera."+key,key.equals("L")?"1":"0").equals("1");
+        return key+(on?"1":"0");
+    }
+    private String cameraLabel(String key){
+        String value=cameraOption(key);
+        boolean on=value.endsWith("1");
+        if(key.equals("A"))return "Rotasi  ·  "+new String[]{"0°","90°","180°","270°","Auto"}[value.charAt(1)-'0'];
+        if(key.equals("F"))return on?"Fill  ·  Penuh":"Fit  ·  Utuh";
+        return (key.equals("L")?"Loop":"Mirror")+(on?"  ·  Aktif":"  ·  Mati");
+    }
+    private void option(LinearLayout parent,String key){
+        final Button[] self=new Button[1];
+        self[0]=button(parent,cameraLabel(key),true,()->{
+            if(videoBusy){message("Tunggu video siap");return;}
+            int n=(cameraOption(key).charAt(1)-'0'+1)%(key.equals("A")?5:2);
+            prefs.setProperty("camera."+key,Integer.toString(n));
+            if(camLoaded)engine.camera(cameraOption(key));
+            persist();self[0].setText(cameraLabel(key));
+        });
+    }
+    private boolean canReplace(){
+        if(videoBusy||dead||!ready)return false;
+        if(armed||(camLoaded&&"active".equals(engine.camera("G")))){
+            message("Matikan kamera Discord lalu nonaktifkan kamera virtual.");return false;
+        }
+        return true;
+    }
+    private synchronized void loadVideo(Uri uri){
+        if(!canReplace())return;
+        videoBusy=true;videoError="";
+        videoWorker.execute(()->{
+            boolean reset=false;
+            String label="Video.mp4",failure="";
+            try{
+                if(uri==null){
+                    check(engine.camera("X"));reset=true;label="";
+                }else{
+                    if(!"content".equals(uri.getScheme()))throw new IOException("Pilih MP4 dari penyimpanan HP");
+                    ContentResolver resolver=app.getContentResolver();
+                    try(Cursor c=resolver.query(uri,new String[]{OpenableColumns.DISPLAY_NAME,OpenableColumns.SIZE},null,null,null)){
+                        if(c!=null&&c.moveToFirst()){
+                            if(!c.isNull(0))label=c.getString(0);
+                            if(!c.isNull(1)&&c.getLong(1)>16777216)throw new IOException("MP4 maksimal 16 MiB");
+                        }
+                    }
+                    if(!camLoaded){
+                        int rc=engine.cameraBoot(new File(moduleDir,"libvcam-val.so").getAbsolutePath());
+                        if(rc!=0)throw new IOException("K"+rc+" • Modul kamera tidak cocok. Jangan nyalakan kamera.");
+                        camLoaded=true;
+                    }
+                    try(InputStream in=resolver.openInputStream(uri)){
+                        if(in==null)throw new IOException("Video tidak terbaca");
+                        if(dead)return;
+                        if("active".equals(engine.camera("G")))throw new IOException("Matikan kamera Discord dulu");
+                        check(engine.camera("B"));reset=true;
+                        for(String key:new String[]{"A","L","M","F"})check(engine.camera(cameraOption(key)));
+                        byte[] block=new byte[65536];int n,total=0;
+                        while(!dead&&(n=in.read(block))!=-1){
+                            if(n==0)throw new IOException("Gagal membaca video");
+                            if((total+=n)>16777216)throw new IOException("MP4 maksimal 16 MiB");
+                            if(engine.appendVideo(block,n)!=0)throw new IOException("Gagal menyalin MP4");
+                        }
+                    }
+                    if(dead)return;
+                    check(engine.camera("P"));
+                    for(int i=0;!dead;i++){
+                        String s=engine.camera("R");
+                        if(s.equals("ready"))break;
+                        if(!s.equals("loading"))throw new IOException(s);
+                        if(i>=330)throw new IOException("Video terlalu lama dimuat. Coba H.264 720p.");
+                        Thread.sleep(30);
+                    }
+                }
+            }catch(Throwable e){
+                failure=e instanceof IOException&&e.getMessage()!=null?e.getMessage():"Gagal membuka video • "+e.getClass().getSimpleName();
+                if(reset){engine.camera("X");label="";}
+            }finally{
+                final boolean changed=reset;
+                final String error=failure,file=label;
+                main.post(()->{
+                    if(dead)return;
+                    videoBusy=false;videoError=error;
+                    if(changed){videoLabel=file;videoReady=!file.isEmpty();}
+                    if(!error.isEmpty())message(error);
+                    refreshVideo();
+                });
+            }
+        });
+        refreshVideo();
+    }
+    private void armCamera(){
+        if(!videoReady||videoBusy||dead)return;
+        String reply=engine.camera(armed?"E0":"E1");
+        if(!"ok".equals(reply)){message(reply);return;}
+        armed=!armed;videoError="";
+        if(!armed)unlink();
+        refreshVideo();
+    }
+    private void unlink(){
+        follow=false;attempted=false;linkDeadline=0;
+        if(ownsSong){ownsSong=false;halt("H");}
+    }
+    private void toggleLink(){
+        if(follow)unlink();
+        else if(!armed||loaded.isEmpty()||busy){
+            message("Pilih MP3 dan aktifkan kamera virtual dulu.");return;
+        }else{follow=true;attempted=false;linkDeadline=0;}
+        refreshVideo();
+    }
+    // Follow only full replacement frames. A manually started song stays manual.
+    private void syncSong(String video){
+        if(!follow||dead)return;
+        if(!"video".equals(video)){
+            if(ownsSong){ownsSong=false;halt("H");}
+            if("idle".equals(video)){attempted=false;linkDeadline=0;}
+            if("error".equals(video)||"off".equals(video))unlink();
+            return;
+        }
+        if(attempted){
+            if(ownsSong&&!busy&&send("Q").endsWith(",1"))ownsSong=false;
+            return;
+        }
+        long now=System.nanoTime();
+        if(linkDeadline==0)linkDeadline=now+3000000000L;
+        if(now>linkDeadline){attempted=true;message("BGM belum mulai. Cek jalur mic lalu tekan Putar.");return;}
+        if(busy||loaded.isEmpty())return;
+        String q=send("Q");
+        if(q.endsWith(",3")){attempted=true;return;}
+        if(q.endsWith(",1")){
+            String reply=send("P");
+            // VC can succeed even when the optional phone monitor fails.
+            if("BGM berjalan".equals(reply)||send("Q").endsWith(",3")){
+                autoFailed=false;attempted=ownsSong=true;
+                if(!"BGM berjalan".equals(reply))message(reply);
+            }
+        }
+    }
+    private void refreshVideo(){
+        main.removeCallbacks(videoTick);
+        if(!dead&&(armed||cameraPanel!=null))main.post(videoTick);
+    }
+    private final Runnable videoTick=new Runnable(){
+        public void run(){
+            if(dead||!ready)return;
+            String s=armed?engine.camera("V"):"off";
+            if(follow&&"error".equals(s))message("BGM otomatis dimatikan. Cek jalur kamera.");
+            syncSong(s);
+            if(cameraPanel!=null){
+                updateText(videoName,videoLabel.isEmpty()?"Belum ada video":videoLabel);
+                String info=videoBusy?"Menyiapkan video…":!videoError.isEmpty()?videoError:
+                    !videoReady?"MP4 hingga 16 MiB  ·  H.264 720p disarankan":
+                    !armed?"Video siap. Aktifkan sebelum on cam.":
+                    "idle".equals(s)?"Menunggu kamera Discord. Jika sudah on cam, matikan dan cek jalur.":
+                    "waiting".equals(s)?"Menunggu frame lengkap…":engine.camera("?");
+                updateText(videoState,info);
+                videoState.setTextColor(s.equals("video")?0xff98eab8:s.equals("error")||!videoError.isEmpty()?0xffffa391:SOFT);
+                armButton.setEnabled(videoReady&&!videoBusy);armButton.setAlpha(armButton.isEnabled()?1f:.5f);
+                selectVideo.setEnabled(!armed&&!videoBusy);clearVideo.setEnabled(!armed&&videoReady&&!videoBusy);
+                selectVideo.setAlpha(selectVideo.isEnabled()?1f:.5f);clearVideo.setAlpha(clearVideo.isEnabled()?1f:.5f);
+                updateText(armButton,armed?"Nonaktifkan kamera virtual":"Aktifkan kamera virtual");
+                updateText(linkButton,follow?"BGM otomatis  ·  Aktif":"BGM otomatis  ·  Mati");
+                updateText(linkState,!follow?"Mulai MP3 saat video terdeteksi. Lagu manual tetap mandiri.":
+                    ownsSong?"BGM mengikuti kamera. Matikan kamera untuk menjeda.":
+                    attempted?"Kontrol manual sampai kamera dinyalakan lagi.":"Menunggu video dan mic aktif…");
+            }
+            if(armed||cameraPanel!=null)main.postDelayed(this,armed?280:650);
+        }
+    };
+    private void openCamera(){
+        if(dead||!ready||destroyed(activity)||cameraPanel!=null)return;
+        if(Build.VERSION.SDK_INT<30){message("Kamera virtual perlu Android 11 atau lebih baru.");return;}
+        ScrollView scroll=new ScrollView(activity);scroll.setBackground(shape(0xff1b1c26,24));
+        final Dialog dialog=new Sheet(activity,scroll);cameraPanel=dialog;
+        scroll.setClipToOutline(true);scroll.setVerticalScrollBarEnabled(false);
+        LinearLayout root=new LinearLayout(activity);root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(18),dp(12),dp(18),dp(18));scroll.addView(root);
+        LinearLayout header=row(root);
+        TextView brand=text(header,"VIRTUAL CAMERA  /  0.3");brand.setTextColor(ACCENT);brand.setTextSize(12);
+        brand.setLayoutParams(new LinearLayout.LayoutParams(0,-2,1));
+        TextView close=text(header,"Kembali");close.setTextColor(SOFT);close.setGravity(Gravity.CENTER);
+        close.setMinHeight(dp(42));close.setMinWidth(dp(62));close.setOnClickListener(v->dialog.cancel());
+        videoName=text(root,"");videoName.setTextSize(19);videoName.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        videoName.setMaxLines(2);videoName.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        videoState=text(root,"");videoState.setTextSize(13);videoState.setMinLines(2);
+        LinearLayout r=row(root);
+        selectVideo=button(r,"Pilih MP4",true,()->{if(canReplace())pick(true);});
+        clearVideo=button(r,"Lepas video",true,()->loadVideo(null));
+        TextView note=text(root,"Kamera asli bisa terlihat. Uji di VC privat dengan lensa tertutup. Matikan kamera Discord sebelum melepas video.");
+        note.setTextColor(0xffffbd96);note.setTextSize(13);
+        armButton=button(row(root),"Aktifkan kamera virtual",true,this::armCamera);
+        r=row(root);option(r,"L");option(r,"M");
+        r=row(root);option(r,"F");option(r,"A");
+        linkButton=button(row(root),"BGM otomatis  ·  Mati",true,this::toggleLink);
+        linkState=text(root,"");linkState.setTextSize(13);linkState.setTextColor(SOFT);
+        button(row(root),"Cek jalur kamera",true,()->message(videoBusy?"Tunggu video siap":camLoaded?engine.camera("?"):"Pilih MP4 dulu"));
+        dialog.setOnDismissListener(d->{if(cameraPanel==dialog){dropCameraPanel();refreshVideo();}});
+        showSheet(dialog,scroll);
+        refreshVideo();
+    }
+    private void dropCameraPanel(){
+        cameraPanel=null;videoName=videoState=linkState=null;
+        armButton=linkButton=selectVideo=clearVideo=null;
+    }
+    private void showSheet(Dialog dialog,ScrollView scroll){
+        dialog.setContentView(scroll);dialog.setCanceledOnTouchOutside(true);
+        Window window=dialog.getWindow();
+        window.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(0));
+        window.setGravity(Gravity.BOTTOM);window.setDimAmount(.48f);window.setWindowAnimations(0);
+        dialog.show();
+        android.util.DisplayMetrics dm=activity.getResources().getDisplayMetrics();
+        window.setLayout(Math.min(dm.widthPixels-dp(16),dp(440)),ViewGroup.LayoutParams.WRAP_CONTENT);
+        scroll.setTranslationY(dp(36));scroll.setAlpha(0);
+        scroll.animate().translationY(0).alpha(1).setDuration(205)
+            .setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
+    }
     private void open(){
         if(dead||destroyed(activity))return;
         if(!ready){
             if(diagnostics!=null&&diagnostics.isShowing())return;
-            AlertDialog.Builder dialog=new AlertDialog.Builder(activity).setTitle("Voice BGM • 0.2.0")
+            AlertDialog.Builder dialog=new AlertDialog.Builder(activity).setTitle("Voice BGM • 0.3.0")
                 .setMessage(starting?"Menyiapkan mixer…":failure)
                 .setNegativeButton("Tutup",null);
             if(!starting)dialog.setPositiveButton("Coba lagi",(d,i)->startMixer());
@@ -656,7 +891,7 @@ public final class Player implements Application.ActivityLifecycleCallbacks {
         LinearLayout root=new LinearLayout(activity);root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(dp(18),dp(12),dp(18),dp(18));scroll.addView(root);
         LinearLayout header=row(root);
-        TextView brand=text(header,"VOICE BGM  /  0.2");brand.setTextSize(12);brand.setLetterSpacing(.09f);
+        TextView brand=text(header,"VOICE BGM  /  0.3");brand.setTextSize(12);brand.setLetterSpacing(.09f);
         brand.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);brand.setTextColor(ACCENT);
         brand.setLayoutParams(new LinearLayout.LayoutParams(0,-2,1));
         TextView close=text(header,"Tutup");close.setTextColor(SOFT);close.setGravity(Gravity.CENTER);
@@ -683,13 +918,16 @@ public final class Player implements Application.ActivityLifecycleCallbacks {
         });
         LinearLayout r=row(root);button(r,"Prev",()->skip(-1));
         transport=button(r,"Putar",true,()->{
-            if("Jeda".contentEquals(transport.getText())){halt("H");return;}
+            if("Jeda".contentEquals(transport.getText())){
+                ownsSong=false;if(follow)attempted=true;halt("H");return;
+            }
             if(busy)return;
+            ownsSong=false;if(follow)attempted=true;
             if(loaded.isEmpty()){library();return;}
             autoFailed=false;String reply=send("P");if("waiting".equals(reply))message(routeStatus());
         });
-        button(r,"Next",()->skip(1));button(r,"Stop",true,()->halt("S"));
-        r=row(root);button(r,"+ MP3",this::pick);button(r,"Daftar lagu",this::library);
+        button(r,"Next",()->skip(1));button(r,"Stop",true,()->{follow=ownsSong=false;halt("S");});
+        r=row(root);button(r,"+ MP3",this::pick);button(r,"Daftar lagu",this::library);button(r,"Kamera",true,this::openCamera);
         r=row(root);final Button[] fade=new Button[1];
         fade[0]=button(r,fadeLabel(number("fade",2,3)),true,()->{
             int n=(number("fade",2,3)+1)%4;
@@ -704,17 +942,8 @@ public final class Player implements Application.ActivityLifecycleCallbacks {
         toggle(root,"loop","Ulangi lagu ini","L");
         TextView note=text(root,"Ulangi lagu ini mendapat prioritas. Tutup panel untuk tetap memutar BGM.");
         note.setTextColor(SOFT);note.setTextSize(12);
-        dialog.setContentView(scroll);dialog.setCanceledOnTouchOutside(true);
-        Window window=dialog.getWindow();
-        window.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(0));
-        window.setGravity(Gravity.BOTTOM);window.setDimAmount(.48f);window.setWindowAnimations(0);
         dialog.setOnDismissListener(d->{if(panel==dialog){stopProgress();dragging=false;panel=null;}});
-        dialog.show();
-        android.util.DisplayMetrics dm=activity.getResources().getDisplayMetrics();
-        window.setLayout(Math.min(dm.widthPixels-dp(16),dp(440)),ViewGroup.LayoutParams.WRAP_CONTENT);
-        scroll.setTranslationY(dp(36));scroll.setAlpha(0);
-        scroll.animate().translationY(0).alpha(1).setDuration(205)
-            .setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
+        showSheet(dialog,scroll);
         main.removeCallbacks(tick);main.post(tick);
         String last=prefs.getProperty("last","");
         if(loaded.isEmpty()&&!busy&&tracks().contains(last))load(last,null);
