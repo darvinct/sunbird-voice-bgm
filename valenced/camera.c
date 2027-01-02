@@ -206,6 +206,15 @@ static void scale(U *dst,int rs,int ps,int w,int h,const U *src,int a,int b,int 
  const double aspect=(double)swidth/sheight;
  double worldW=(rot&1)?b:a*aspect,worldH=(rot&1)?a*aspect:b;
  double limitW=w,limitH=h;
+ // Opt-in for a landscape buffer displayed as a portrait tile without
+ // rotating its pixels. Invert the nonuniform display transform once.
+ // A 1280x720 frame displayed as 720x1280 needs 3.16x wider stored pixels.
+ if((mode==4||mode==5)&&!vertical&&w>h){
+  double ratio=(double)w/h;
+  worldW*=ratio*ratio;
+  // Center-crop from a 9:16 tile to a 9:20 phone consumes 20% horizontally.
+  if(mode==5)limitW*=0.8;
+ }
  if(mode==2||mode==3){
   double ratio=mode==3?1.0:vertical?9.0/16:16.0/9;
   if(w>h*ratio)limitW=h*ratio;else limitH=w/ratio;
@@ -666,7 +675,7 @@ static const char *command(const U*p,Z len){
  }
  case 'L':loop=len==2&&p[1]=='1';break;
  case 'F':
-  if(len!=2||p[1]<'0'||p[1]>'3')return "Pilihan bingkai tidak valid";
+  if(len!=2||p[1]<'0'||p[1]>'5')return "Pilihan bingkai tidak valid";
   fill=p[1]-'0';break;
  case 'X':reset();break;
  case 'B':reset();fd=memfd_create("vcam",1);if(fd<0)return "Memori video tidak tersedia";break;

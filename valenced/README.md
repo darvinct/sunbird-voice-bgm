@@ -1,19 +1,29 @@
-# Voice BGM untuk Valenced • 0.3.4
+# Voice BGM untuk Valenced • 0.3.5
 
 Versi uji coba Android ARM64, Android 9+ dengan AAudio Voice Communication. Plugin ini mengadaptasi mixer Voice BGM 0.6.0 dari commit a2e6ddf. UI Android dan adapter JNI dibuat khusus untuk Valenced. Sunbird tidak diperlukan.
 
 ## Pasang dan putar manual
 
-1. Unduh [Voice-BGM-Valenced-v0.3.4.zip](https://raw.githubusercontent.com/darvinct/sunbird-voice-bgm/main/valenced/Voice-BGM-Valenced-v0.3.4.zip) dan biarkan tetap berbentuk ZIP.
+1. Unduh [Voice-BGM-Valenced-v0.3.5.zip](https://raw.githubusercontent.com/darvinct/sunbird-voice-bgm/main/valenced/Voice-BGM-Valenced-v0.3.5.zip) dan biarkan tetap berbentuk ZIP.
 2. Di Discord, buka Settings → Valenced → Plugins → Advanced → Install from file. Pilih ZIP, tinjau lalu aktifkan. Plugin native menjalankan kode di dalam proses Discord. Hanya pasang paket yang kamu percaya.
 3. Tutup penuh Discord dan buka lagi sebelum masuk VC. Jika plugin lain juga mengubah jalur mic, nonaktifkan dulu.
 4. Ketuk tombol ♫ BGM. Geser tombol untuk memindahkan posisinya. Tekan + MP3 dan pilih satu MP3 lokal hingga 16 MiB, maksimal 8 menit. Tunggu sampai judul muncul.
 5. Masuk VC privat, cek status input di panel lalu tekan Putar. Jika input belum terdeteksi, coba sambungkan ulang VC. Gunakan headset untuk Dengar di HP. Minta teman memeriksa hasilnya.
 6. Tekan Stop sebelum pindah panggilan atau keluar VC. Menutup panel tidak menghentikan lagu. Setelah menonaktifkan atau memperbarui plugin, tutup penuh dan buka lagi Discord.
 
+## Koreksi lonjong di 0.3.5
+
+Jika video mendatar terlihat memanjang ke bawah saat HP tegak, periksa dulu tampilan teman di VC privat dengan kedua lensa tertutup. Matikan kamera Discord jika kamera asli terlihat. **Koreksi lonjong** mengubah gambar yang dikirim ke semua penonton. Biarkan **Mati** jika hanya pratinjau sendiri yang lonjong.
+
+Jika teman juga melihat video mendatar 16:9 ditarik menjadi tegak, buka **♫ BGM → Kamera**, pilih **Rasio asli** dan **Rotasi 0°**. Ketuk **Koreksi lonjong** sekali untuk **9:16**. Jika tepi kiri dan kanan terpotong di layar panjang, ketuk lagi untuk **9:20**. Ketukan ketiga mengembalikan pengaturan bingkai sebelumnya.
+
+Koreksi menyisakan bidang hitam di atas dan bawah dan mengurangi detail vertikal. Jika video terlihat gepeng, matikan koreksi. Koreksi dilewati saat bingkai kamera sudah tegak dan dinonaktifkan saat kamera virtual dinonaktifkan. File MP4 tidak berubah.
+
+Simulasi lokal mencakup bentuk gambar, ruang tepi dan rotasi. Jalankan `clang -O2 test-portrait.c -ldl -pthread -o /tmp/test-portrait && /tmp/test-portrait` di Linux. Tampilan pada perangkat Android dan panggilan Discord belum diverifikasi.
+
 ## Kiri dan kanan terbalik di layar teman
 
-Pasang v0.3.4 sebagai pembaruan, lalu tutup penuh dan buka kembali Discord. Pengaturan Mirror sebelumnya tetap tersimpan. Jika gambar di sisi penerima terbalik, buka **♫ BGM → Kamera** dan ketuk **Balik kiri ↔ kanan** sekali untuk mengubahnya. Perubahan berlaku saat video berjalan. Setelan rotasi, rasio dan BGM tetap sama.
+Pasang v0.3.5 sebagai pembaruan, lalu tutup penuh dan buka kembali Discord. Pengaturan Mirror sebelumnya tetap tersimpan. Jika gambar di sisi penerima terbalik, buka **♫ BGM → Kamera** dan ketuk **Balik kiri ↔ kanan** sekali untuk mengubahnya. Perubahan berlaku saat video berjalan. Setelan rotasi, rasio dan BGM tetap sama.
 
 1. Tes di VC privat dengan kedua lensa tertutup. Pastikan teman sudah melihat MP4. Jika kamera asli muncul, segera matikan kamera Discord.
 2. Ketuk **Tes arah 5 dtk**. Selama tes, semua penonton di VC bisa melihat tanda di atas video. Tombol **Hentikan tes** menghapus tanda lebih awal. MP4 asli tidak berubah.
@@ -52,7 +62,7 @@ Uji pertama di VC privat dengan kedua lensa tertutup dan periksa hasil dari sisi
 
 ## Perbaikan C01 di 0.3.1
 
-Jika kamera fisik terlihat, matikan kamera Discord terlebih dahulu. Perbarui ZIP di atas plugin lama, tutup penuh Discord dan buka lagi. Cek angka **0.3.4** di panel Kamera sebelum menguji. Aktifkan kamera virtual sebelum menyalakan kamera Discord dan tutup kedua lensa saat uji privat. Pastikan teman melihat klip yang dipilih.
+Jika kamera fisik terlihat, matikan kamera Discord terlebih dahulu. Perbarui ZIP di atas plugin lama, tutup penuh Discord dan buka lagi. Cek angka **0.3.5** di panel Kamera sebelum menguji. Aktifkan kamera virtual sebelum menyalakan kamera Discord dan tutup kedua lensa saat uji privat. Pastikan teman melihat klip yang dipilih.
 
 - 0.3.0 hanya mendukung pembaca YUV kamera NDK. 0.3.1 juga mencoba sesi Camera2 Java biasa dengan satu output. Tujuan kamera dialihkan ke pembaca terpisah. Plugin membuang gambar fisiknya tanpa membaca piksel dan menulis MP4 ke tujuan semula dalam format YUV atau melalui Canvas. BGM otomatis menunggu konfirmasi penulisan lokal.
 - Sesi Camera2 yang terdeteksi dengan beberapa output, mode khusus dan jalur Camera1 lama yang terdeteksi ditolak selama kamera virtual aktif. Pengaman ini hanya berlaku jika jalur terkait berhasil dipantau. Kamera tetap bisa tampil pada jalur lain. Jangan gunakan sebagai pelindung privasi.

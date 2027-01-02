@@ -2,7 +2,7 @@
   "format": 1,
   "id": "id.darvinct.voicebgm",
   "name": "Voice BGM",
-  "version": "0.3.4",
+  "version": "0.3.5",
   "author": "darvinct",
   "description": "MP3 untuk mic VC + kamera MP4 (Android 11+) • Android ARM64 • eksperimental",
   "dependencies": {"valenced.api": {}, "discord": {}},
