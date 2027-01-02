@@ -112,6 +112,37 @@ static int correction(int w,int h){
  // Most front cameras have a 270-degree sensor. No change on upright buffers.
  return w>h?1:0;
 }
+// The pixel axis for a horizontal reflection in the call depends on camera
+// and screen coordinates. The MP4's rotation and user rotation are independent.
+enum { FLIP_X=2, FLIP_Y=3 };
+static _Atomic int screenTurns,alternate;
+static I guideUntil;
+static int outputFlip(int on,int sensor,int fallback){
+ if(!on)return 0;
+ int orientation=sensor<0?fallback:sensor;
+ return ((orientation^screenTurns^alternate)&1)?FLIP_Y:FLIP_X;
+}
+// Opt-in, temporary visual check. One white dot at the left of the video,
+// two at the right. Draw only in generated output, never in the stored MP4.
+static void directionGuide(U *data,int rs,int ps,int w,int h,int k,int fix,int flip){
+ int tw=(fix&1)?h:w,th=(fix&1)?w:h;
+ int r=(tw<th?tw:th)/22;
+ if(r<1)return;
+ int cx=(tw-1)/2,cy=(th-1)/2;
+ for(int y=-2*r;y<=2*r;y++)for(int x=-7*r;x<=7*r;x++){
+  int a=cx+x,b=cy+y,u,v;
+  switch(fix){
+   case 1:u=w-1-b;v=a;break;
+   case 2:u=w-1-a;v=h-1-b;break;
+   case 3:u=b;v=h-1-a;break;
+   default:u=a;v=b;break;
+  }
+  if(flip==FLIP_X)u=w-1-u;
+  if(flip==FLIP_Y)v=h-1-v;
+  int dx=x<0?x+4*r:x<4*r?x-2*r:x-5*r;
+  if(u>=0&&v>=0&&u<w&&v<h)data[v*rs+u*ps]=k?128:dx*dx+y*y<=r*r?235:16;
+ }
+}
 // Scale in display coordinates, after file rotation and before Discord's camera
 // correction. Fit is the default. Mode 2 targets a centered desktop tile.
 static _Atomic int sarW=1,sarH=1;
@@ -195,7 +226,7 @@ static void scale(U *dst,int rs,int ps,int w,int h,const U *src,int a,int b,int 
   case 3:src+=a-1;strideX=a;strideY=-1;break;
  }
  if(flip){
-  if(vertical){src+=(rh-1)*strideY;strideY=-strideY;}
+  if(flip==FLIP_Y||(flip==1&&vertical)){src+=(rh-1)*strideY;strideY=-strideY;}
   else{src+=(rw-1)*strideX;strideX=-strideX;}
  }
  if(rw==dw&&rh==dh&&dw==w&&dh==h){
@@ -291,7 +322,7 @@ static int physicalHook(P win,const char*id,P*out){
 }
 static void readerGone(P r){
  enter();
- if(activeReader==r){observed=0;seen=started=replaced=0;activeReader=0;partial=matched=0;}
+ if(activeReader==r){guideUntil=0;observed=0;seen=started=replaced=0;activeReader=0;partial=matched=0;}
  for(int i=0;i<32;i++)if(routes[i].reader==r)routes[i]=(Route){0};leave();dropReader(r);
 }
 typedef struct {P image;U *data[3];int size[3],made,flip,crop,mask,video,sessionId;} Frame;
@@ -307,7 +338,7 @@ static int mark(P reader,P image){
   if(!enabled){leave();return 1;}
   if(!seen||t-seen>1200000||activeReader!=reader){
    if(problem!=3&&problem!=4)problem=0;
-   activeReader=reader;started=t;generation++;partial=replaced=0;
+   activeReader=reader;started=t;guideUntil=0;generation++;partial=replaced=0;
    if(ready&&initialW){current=0;sw=initialW;sh=initialH;}
   }
   seen=t;
@@ -345,6 +376,8 @@ static int build(Frame*f){
  int w=0,h=0,fmt=0;
  if(format(f->image,&fmt)||fmt!=35||width(f->image,&w)||height(f->image,&h)||!valid(w,h))return 0;
  int fix=correction(w,h),rot=(videoTurns+fix)%4;
+ int flip=outputFlip(f->flip,sensorTurns,fix);
+ int guide=guideUntil>now();
  for(int k=0;k<3;k++){
   int rs=0,ps=0,a=k?w/2:w,b=k?h/2:h;
   if(row(f->image,k,&rs)||step(f->image,k,&ps)||rs<=0||rs>16384||ps<=0||ps>4||rs<(a-1)*ps+1)return 0;
@@ -355,7 +388,8 @@ static int build(Frame*f){
   if(!ready||ps!=1||rs!=a)memset(p,k?128:16,n);
   if(ready){
    int off=k?sw*sh+(k-1)*sw*sh/4:0;
-   scale(p,rs,ps,a,b,frames[current]+off,k?sw/2:sw,k?sh/2:sh,k,f->flip,f->crop,rot,fix&1);
+   scale(p,rs,ps,a,b,frames[current]+off,k?sw/2:sw,k?sh/2:sh,k,flip,f->crop,rot,fix&1);
+   if(guide)directionGuide(p,rs,ps,a,b,k,fix,flip);
   }
  }
  f->video=ready;
@@ -517,7 +551,7 @@ static void reset(void){
  stop=1;
  if(running){pthread_join(worker,0);running=0;}
  if(fd>=0)close(fd);
- fd=-1;bytes=0;enter();ready=0;status=0;problem=0;replaced=seen=started=0;activeReader=0;initialW=initialH=current=outWidth=outHeight=viewW=viewH=0;sarW=sarH=1;matched=partial=0;leave();
+ fd=-1;bytes=0;enter();guideUntil=0;ready=0;status=0;problem=0;replaced=seen=started=0;activeReader=0;initialW=initialH=current=outWidth=outHeight=viewW=viewH=0;sarW=sarH=1;matched=partial=0;leave();
 }
 // Worker-only transfer. Complete short writes, reject overflows before touching the fd.
 EXPORT int vcam_append(const U*data,Z n){
@@ -548,19 +582,25 @@ EXPORT int vcam_render(int w,int h,int sensor,U *y,Z yc,int yr,U*u,Z uc,int ur,i
  if(!enabled||!ready||(status!=1&&status!=6)){leave();return -2;}
  I t=now();
  if(activeReader!=&javaReader||!seen||t-seen>1200000){
-  activeReader=&javaReader;started=t;generation++;replaced=partial=0;
+  activeReader=&javaReader;started=t;guideUntil=0;generation++;replaced=partial=0;
   if(initialW){current=0;sw=initialW;sh=initialH;}
  }
  seen=observed=t;matched=1;
  int a=sw,b=sh,fix=manualTurns,flip=mirror,crop=fill;
  if(!valid(a,b)){leave();return -2;}
  if(fix<0)fix=sensor<0?(w>h?1:0):(4-sensor)%4;
+ flip=outputFlip(flip,sensor,fix);
  int rot=(videoTurns+fix)%4;
  if(rgba){y=scratch;u=y+w*h;v=u+w*h/4;yr=w;ur=vr=w/2;up=vp=1;}
  U *src=frames[current];
  scale(y,yr,1,w,h,src,a,b,0,flip,crop,rot,fix&1);
  scale(u,ur,up,w/2,h/2,src+a*b,a/2,b/2,1,flip,crop,rot,fix&1);
  scale(v,vr,vp,w/2,h/2,src+a*b+a*b/4,a/2,b/2,1,flip,crop,rot,fix&1);
+ if(guideUntil>t){
+  directionGuide(y,yr,1,w,h,0,fix,flip);
+  directionGuide(u,ur,up,w/2,h/2,1,fix,flip);
+  directionGuide(v,vr,vp,w/2,h/2,2,fix,flip);
+ }
  if(rgba){
   U *dst=out;
   for(int j=0;j<h;j++)for(int i=0;i<w;i++){
@@ -582,7 +622,7 @@ static const char *command(const U*p,Z len){
   enter();
   if(activeReader==&javaReader){
    if(p[1]=='1'&&enabled&&ready){replaced=now();javaVideo=1;}
-   if(p[1]=='0'){activeReader=0;observed=seen=started=replaced=0;matched=javaVideo=0;generation++;}
+   if(p[1]=='0'){guideUntil=0;activeReader=0;observed=seen=started=replaced=0;matched=javaVideo=0;generation++;}
   }
   leave();break;
  }
@@ -599,14 +639,31 @@ static const char *command(const U*p,Z len){
  enter();
  if(p[1]=='1'&&(!ready||(status!=1&&status!=6))){leave();return "Video belum siap";}
  if(observed&&now()-observed<=1200000){leave();return "Matikan kamera Discord dulu";}
- outWidth=outHeight=viewW=viewH=0;javaVideo=ndkOpened=0;enabled=p[1]=='1';if(!enabled){seen=started=replaced=0;activeReader=0;problem=matched=partial=0;}leave();break;
+ guideUntil=0;outWidth=outHeight=viewW=viewH=0;javaVideo=ndkOpened=0;enabled=p[1]=='1';if(!enabled){seen=started=replaced=0;activeReader=0;problem=matched=partial=0;}leave();break;
  case 'A':
   if(len!=2||p[1]<'0'||p[1]>'4')return "Rotasi tidak valid";
   manualTurns=p[1]=='4'?-1:p[1]-'0';break;
  case 'Q':
   if(len!=2||(p[1]!='0'&&p[1]!='1'))return "Pilihan detail tidak valid";
   detail=p[1]-'0';break;
- case 'M':mirror=len==2&&p[1]=='1';break;
+ case 'O':
+  if(len!=2||p[1]<'0'||p[1]>'3')return "Arah layar tidak valid";
+  screenTurns=p[1]-'0';break;
+ case 'I':case 'M':
+  if(len!=2||(p[1]!='0'&&p[1]!='1'))return "Opsi cermin tidak valid";
+  if(*p=='I')alternate=p[1]-'0';else mirror=p[1]-'0';
+  break;
+ case 'T':{
+  if(len!=2||(p[1]!='0'&&p[1]!='1'))return "Tes tidak valid";
+  enter();
+  I t=now();guideUntil=0;
+  if(p[1]=='1'){
+   if(!enabled||!ready||problem||(status!=1&&status!=6)||!replaced||!seen||
+      t-replaced>1200000||t-seen>1200000){leave();return "Tunggu MP4 tampil saat on cam";}
+   guideUntil=t+5000000;
+  }
+  leave();break;
+ }
  case 'L':loop=len==2&&p[1]=='1';break;
  case 'F':
   if(len!=2||p[1]<'0'||p[1]>'3')return "Pilihan bingkai tidak valid";
