@@ -33,6 +33,88 @@ public final class Player implements Application.ActivityLifecycleCallbacks {
     private volatile String recordStatus="AudioRecord belum terbaca";
     private volatile long recordAt;
     private Set<XC_MethodHook.Unhook> recordHooks=Collections.emptySet();
+    private final MicPolicy micPolicy=new MicPolicy();
+    private final Map<android.media.AudioRecord,MicProbe> probes=new WeakHashMap<>();
+    private volatile long excludedAt,acceptedAt;
+    private volatile int excludedSource;
+    private volatile String acceptedStatus="";
+    // No binder or device enumeration on the AudioRecord callback thread.
+    // A lease is specific to this AudioRecord and expires if checks stall.
+    private final class MicProbe implements Runnable {
+        final java.lang.ref.WeakReference<android.media.AudioRecord> ref;
+        final int session,source;
+        volatile long checked;
+        volatile boolean pending,allowed;
+        volatile String detail="Memeriksa jalur mic…";
+        MicProbe(android.media.AudioRecord rec,int id,int src){
+            ref=new java.lang.ref.WeakReference<>(rec);session=id;source=src;
+        }
+        boolean verified(long now){
+            if(!pending&&(checked==0||now-checked>=250000000L)){
+                pending=true;
+                if(!main.post(this))pending=false;
+            }
+            return MicPolicy.fresh(now,checked)&&allowed;
+        }
+        public void run(){
+            if(dead){pending=false;return;}
+            boolean ok=false;
+            String result="R05 • Perangkat mic belum terbaca";
+            try{
+                android.media.AudioRecord rec=ref.get();
+                Application application=app;
+                if(rec!=null&&application!=null&&rec.getAudioSessionId()==session&&rec.getAudioSource()==source&&
+                        rec.getRecordingState()==android.media.AudioRecord.RECORDSTATE_RECORDING){
+                    android.media.AudioRecordingConfiguration config=configuration(rec);
+                    android.media.AudioDeviceInfo dev=rec.getRoutedDevice();
+                    if(dev==null&&config!=null)dev=config.getAudioDevice();
+                    android.media.AudioManager manager=(android.media.AudioManager)application.getSystemService(Context.AUDIO_SERVICE);
+                    String mic=dev==null||!dev.isSource()?null:MicPolicy.deviceName(dev.getType());
+                    if(config!=null&&config.getClientAudioSource()==MicPolicy.REMOTE_SUBMIX)
+                        result="R02 • Audio layar dilewati";
+                    else if(dev!=null&&mic==null)result="R02 • Input non-mic dilewati (tipe "+dev.getType()+")";
+                    else if(mic==null||manager==null)result="R05 • Jalur mic belum diketahui";
+                    else if(manager.getMode()!=android.media.AudioManager.MODE_IN_COMMUNICATION)
+                        result="R06 • Menunggu mode komunikasi Android";
+                    else if(manager.isMicrophoneMute()||silenced(config))
+                        result="R07 • Android membisukan mic";
+                    else{ok=true;result="Mic aktif • "+mic;}
+                }
+            }catch(Exception|LinkageError ignored){result="R05 • Jalur mic tidak bisa diperiksa";}
+            detail=result+" • "+MicPolicy.sourceName(source);
+            allowed=ok;checked=System.nanoTime();pending=false;
+        }
+    }
+    // API 29+ has per-recorder silencing. The build also targets API 28.
+    private static android.media.AudioRecordingConfiguration configuration(android.media.AudioRecord rec)throws Exception{
+        if(Build.VERSION.SDK_INT<29)return null;
+        return (android.media.AudioRecordingConfiguration)android.media.AudioRecord.class
+            .getMethod("getActiveRecordingConfiguration").invoke(rec);
+    }
+    private static boolean silenced(android.media.AudioRecordingConfiguration config)throws Exception{
+        return config!=null&&Boolean.TRUE.equals(android.media.AudioRecordingConfiguration.class
+            .getMethod("isClientSilenced").invoke(config));
+    }
+    private MicProbe probeFor(android.media.AudioRecord rec,int id,int src){
+        synchronized(probes){
+            MicProbe p=probes.get(rec);
+            if(p==null||p.session!=id||p.source!=src){p=new MicProbe(rec,id,src);probes.put(rec,p);}
+            return p;
+        }
+    }
+    private String recordReport(){
+        long now=System.nanoTime();
+        String text=MicPolicy.fresh(now,acceptedAt)?acceptedStatus:
+            MicPolicy.fresh(now,recordAt)?recordStatus:
+            recordAt==0&&acceptedAt==0?recordStatus:"AudioRecord terhenti";
+        if(MicPolicy.fresh(now,excludedAt)){
+            String extra=excludedSource==MicPolicy.REMOTE_SUBMIX?"Audio layar dilewati • REMOTE_SUBMIX (8)":
+                "R02 • "+MicPolicy.sourceName(excludedSource)+" dilewati";
+            if(acceptedAt==0&&recordAt==0)return extra;
+            text+="\n"+extra;
+        }
+        return text;
+    }
     private void installRecord(){
         try{
             recordHooks=XposedBridge.hookAllMethods(android.media.AudioRecord.class,"read",new RecordListener());
@@ -59,8 +141,10 @@ public final class Player implements Application.ActivityLifecycleCallbacks {
             if(n<=0)return;
             try{
                 android.media.AudioRecord rec=(android.media.AudioRecord)p.thisObject;
-                if(rec.getAudioSource()!=android.media.MediaRecorder.AudioSource.VOICE_COMMUNICATION){
-                    recordStatus="R02 • Sumber bukan mic komunikasi";recordAt=System.nanoTime();return;
+                int src=rec.getAudioSource();
+                long now=System.nanoTime();
+                if(src!=MicPolicy.COMMUNICATION&&!MicPolicy.candidate(src)){
+                    excludedSource=src;excludedAt=now;return;
                 }
                 int enc=rec.getAudioFormat(),ch=rec.getChannelCount(),rate=rec.getSampleRate(),id=rec.getAudioSessionId();
                 int fmt=enc==android.media.AudioFormat.ENCODING_PCM_16BIT?1:enc==android.media.AudioFormat.ENCODING_PCM_FLOAT?2:0;
@@ -70,16 +154,22 @@ public final class Player implements Application.ActivityLifecycleCallbacks {
                 if(unit<0||fmt==0||id<=0||ch<1||ch>2||rate<8000||rate>192000||unit>1&&unit!=fmt*2){
                     recordStatus="R03 • Format AudioRecord tidak didukung";recordAt=System.nanoTime();return;
                 }
-                recordStatus="AudioRecord terbaca";recordAt=System.nanoTime();
+                MicProbe probe=src==MicPolicy.COMMUNICATION?null:probeFor(rec,id,src);
+                boolean verified=probe!=null&&probe.verified(now);
+                if(!micPolicy.select(src,id,verified,now)){
+                    if(probe!=null&&!verified){recordStatus=probe.detail;recordAt=now;}
+                    return;
+                }
                 engine.record(buf,unit,unit==0?0:(Integer)p.args[1],n,id,rate,ch,fmt);
+                acceptedStatus=probe==null?"Mic aktif • VOICE_COMMUNICATION (7)":probe.detail;acceptedAt=now;
             }catch(Throwable ignored){recordStatus="R04 • AudioRecord gagal diproses";recordAt=System.nanoTime();}
         }
     }
     private String routeStatus(){
         String route=send("I");
         if(route.equals("AAudio")||route.equals("AudioRecord"))return route+" • "+send("?");
-        String extra=recordAt==0||System.nanoTime()-recordAt<1500000000L?recordStatus:"AudioRecord terhenti";
-        return send("?")+" • "+extra;
+        String extra=recordReport();
+        return extra.startsWith("AudioRecord")?send("?")+" • "+extra:extra;
     }
     private String send(String command){
         // Stream data, saves and decode are confined to the loader worker.
@@ -119,7 +209,7 @@ public final class Player implements Application.ActivityLifecycleCallbacks {
     private AlertDialog diagnostics;
     private File store;
     private Activity activity;
-    private Application app;
+    private volatile Application app;
     private Class<?> launcher;
     private Button dock;
     private Dialog panel;
@@ -624,12 +714,24 @@ public final class Player implements Application.ActivityLifecycleCallbacks {
     }
     private void showMic(){
         if(destroyed(activity)||dead)return;
-        String details=send("I")+"\n"+recordStatus+"\n"+send("?");
+        String route=send("I"),report=recordReport();
+        boolean live="AAudio".equals(route)||"AudioRecord".equals(route);
+        String status=send("?");
+        String details=live?route+" • "+status:route;
+        if(!live&&!status.startsWith("A01"))details+="\n"+status;
+        if(!"AAudio".equals(route)||MicPolicy.fresh(System.nanoTime(),excludedAt))details+="\n"+report;
+        String advice=live?"Jika kamu baru ganti jalur mic, tekan Putar lagi.":
+            "Buka VC, unmute dan pastikan izin mikrofon aktif.";
+        if(!live&&(report.contains("REMOTE_SUBMIX")||report.contains("R02")))
+            advice="Audio non-mic dilewati. Coba hentikan berbagi layar sebentar lalu cek lagi dengan mic aktif.";
+        if(!live&&report.contains("R06"))advice="Pastikan panggilan VC masih aktif. Coba pindahkan output ke speaker HP.";
+        if(!live&&report.contains("R05"))advice="Coba lepas headset, gunakan mic HP, lalu cek lagi.";
+        if(!live&&report.contains("R07"))advice="Aktifkan akses mikrofon di Android dan tutup aplikasi lain yang memakai mic.";
         try{
             android.media.AudioManager am=(android.media.AudioManager)activity.getSystemService(Context.AUDIO_SERVICE);
             details+="\nMode Android "+am.getMode()+" • Mute sistem "+(am.isMicrophoneMute()?"ya":"tidak");
         }catch(Exception ignored){}
-        new AlertDialog.Builder(activity).setTitle("Input Voice BGM").setMessage(details+"\n\nJika mic belum terdeteksi, keluar dan masuk ulang VC setelah mixer siap. Pastikan izin mic aktif dan unmute.")
+        new AlertDialog.Builder(activity).setTitle("Input Voice BGM").setMessage(details+"\n\n"+advice)
             .setPositiveButton("Tutup",null).show();
     }
     private String fadeLabel(int n){return n==0?"Crossfade mati":"Crossfade  ·  "+n+" dtk";}
@@ -1009,7 +1111,7 @@ public final class Player implements Application.ActivityLifecycleCallbacks {
         LinearLayout root=new LinearLayout(activity);root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(dp(18),dp(12),dp(18),dp(18));scroll.addView(root);
         LinearLayout header=row(root);
-        TextView brand=text(header,"VIRTUAL CAMERA  /  0.3.6");brand.setTextColor(ACCENT);brand.setTextSize(12);
+        TextView brand=text(header,"VIRTUAL CAMERA  /  0.3.7");brand.setTextColor(ACCENT);brand.setTextSize(12);
         brand.setLayoutParams(new LinearLayout.LayoutParams(0,-2,1));
         TextView close=text(header,"Kembali");close.setTextColor(SOFT);close.setGravity(Gravity.CENTER);
         close.setMinHeight(dp(42));close.setMinWidth(dp(62));close.setOnClickListener(v->dialog.cancel());
@@ -1066,7 +1168,7 @@ public final class Player implements Application.ActivityLifecycleCallbacks {
         if(dead||destroyed(activity))return;
         if(!ready){
             if(diagnostics!=null&&diagnostics.isShowing())return;
-            AlertDialog.Builder dialog=new AlertDialog.Builder(activity).setTitle("Voice BGM • 0.3.6")
+            AlertDialog.Builder dialog=new AlertDialog.Builder(activity).setTitle("Voice BGM • 0.3.7")
                 .setMessage(starting?"Menyiapkan mixer…":failure)
                 .setNegativeButton("Tutup",null);
             if(!starting)dialog.setPositiveButton("Coba lagi",(d,i)->startMixer());
@@ -1080,7 +1182,7 @@ public final class Player implements Application.ActivityLifecycleCallbacks {
         LinearLayout root=new LinearLayout(activity);root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(dp(18),dp(12),dp(18),dp(18));scroll.addView(root);
         LinearLayout header=row(root);
-        TextView brand=text(header,"VOICE BGM  /  0.3.6");brand.setTextSize(12);brand.setLetterSpacing(.09f);
+        TextView brand=text(header,"VOICE BGM  /  0.3.7");brand.setTextSize(12);brand.setLetterSpacing(.09f);
         brand.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);brand.setTextColor(ACCENT);
         brand.setLayoutParams(new LinearLayout.LayoutParams(0,-2,1));
         TextView close=text(header,"Tutup");close.setTextColor(SOFT);close.setGravity(Gravity.CENTER);

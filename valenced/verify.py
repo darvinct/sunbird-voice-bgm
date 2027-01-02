@@ -20,6 +20,9 @@ with ZipFile(root/filename) as z:
         assert b'Lid/darvinct/bgm/NativeAudio;' not in data
         assert b'Ldalvik/system/DexClassLoader;' in data
         assert b'Landroid/media/AudioRecord;' in data
+        assert b'Lid/darvinct/bgm/MicPolicy;' in data
+        assert b'Lid/darvinct/bgm/TestMicPolicy;' not in data
+        assert b'getRoutedDevice' in data and b'getActiveRecordingConfiguration' in data
     with ZipFile(BytesIO(z.read('audio.jar'))) as jar:
         data = jar.read('classes.dex')
         assert data.startswith(b'dex\n')

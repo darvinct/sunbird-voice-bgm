@@ -1,15 +1,29 @@
-# Voice BGM untuk Valenced • 0.3.6
+# Voice BGM untuk Valenced • 0.3.7
 
 Versi uji coba Android ARM64, Android 9+ dengan AAudio Voice Communication. Plugin ini mengadaptasi mixer Voice BGM 0.6.0 dari commit a2e6ddf. UI Android dan adapter JNI dibuat khusus untuk Valenced. Sunbird tidak diperlukan.
 
 ## Pasang dan putar manual
 
-1. Unduh [Voice-BGM-Valenced-v0.3.6.zip](https://raw.githubusercontent.com/darvinct/sunbird-voice-bgm/main/valenced/Voice-BGM-Valenced-v0.3.6.zip) dan biarkan tetap berbentuk ZIP.
+1. Unduh [Voice-BGM-Valenced-v0.3.7.zip](https://raw.githubusercontent.com/darvinct/sunbird-voice-bgm/main/valenced/Voice-BGM-Valenced-v0.3.7.zip) dan biarkan tetap berbentuk ZIP.
 2. Di Discord, buka Settings → Valenced → Plugins → Advanced → Install from file. Pilih ZIP, tinjau lalu aktifkan. Plugin native menjalankan kode di dalam proses Discord. Hanya pasang paket yang kamu percaya.
 3. Tutup penuh Discord dan buka lagi sebelum masuk VC. Jika plugin lain juga mengubah jalur mic, nonaktifkan dulu.
 4. Ketuk tombol ♫ BGM. Geser tombol untuk memindahkan posisinya. Tekan + MP3 dan pilih satu MP3 lokal hingga 16 MiB, maksimal 8 menit. Tunggu sampai judul muncul.
 5. Masuk VC privat, cek status input di panel lalu tekan Putar. Jika input belum terdeteksi, coba sambungkan ulang VC. Gunakan headset untuk Dengar di HP. Minta teman memeriksa hasilnya.
 6. Tekan Stop sebelum pindah panggilan atau keluar VC. Menutup panel tidak menghentikan lagu. Setelah menonaktifkan atau memperbarui plugin, tutup penuh dan buka lagi Discord.
+
+## Mic tidak terbaca • 0.3.7
+
+Jika versi lama menampilkan **A01** dan **R02** saat sudah di VC, AudioRecord mungkin memakai sumber mic lain. Kedua kode itu saja belum mengidentifikasi jenis inputnya.
+
+1. Perbarui ZIP tanpa menghapus data. Tutup penuh Discord, buka lagi, tunggu mixer siap. Masuk VC privat dan unmute.
+2. Buka **♫ BGM → Cek jalur mic**. Saat **AudioRecord** atau **AAudio** aktif, tekan **Putar** dan minta teman mengecek suara. Setelah berganti sesi mic, lagu bisa dijeda otomatis. Tekan **Putar** lagi setelah input stabil.
+3. Jika gagal, periksa nama dan nomor sumber yang tampil. R02 menandai input yang dilewati. R05 berarti jalur mic belum terverifikasi, coba mic bawaan HP. R06 berarti Android belum berada dalam mode komunikasi. R07 berarti Android membisukan input tersebut.
+
+AAudio tetap diprioritaskan, disusul AudioRecord VOICE_COMMUNICATION. Untuk AudioRecord DEFAULT, MIC, VOICE_RECOGNITION, UNPROCESSED dan VOICE_PERFORMANCE, plugin memeriksa mode komunikasi, status mute sistem dan jalur mic internal, headset kabel, Bluetooth atau USB. Pemeriksaan berkala berjalan di luar callback audio. Saat informasi perangkat tidak tersedia, plugin juga mencoba konfigurasi perekaman aktif pada Android 10 ke atas. Input tambahan yang tidak terverifikasi dan REMOTE_SUBMIX dilewati. Audio layar dapat muncul bersama mic di panel.
+
+Plugin memakai input yang sudah dibuka proses Discord. Status input lokal tidak menjamin teman mendengar musik. Plugin tidak mengetahui status mute di Discord atau tujuan setiap jalur audio. Tekan Stop sebelum pindah panggilan atau merekam pesan suara. Pengujian memakai simulasi Android dan mixer lokal. Hasil di HP fisik belum diverifikasi.
+
+Untuk menguji pemilihan sumber dari folder ini, jalankan `javac -d /tmp/voice-mic MicPolicy.java TestMicPolicy.java && java -ea -cp /tmp/voice-mic id.darvinct.bgm.TestMicPolicy`. Saat mengompilasi plugin, sertakan MicPolicy.java bersama Player.java dan CameraRoute.java. TestMicPolicy.java hanya untuk pengujian.
 
 ## Video kecil di tengah layar teman • 0.3.6
 
@@ -35,7 +49,7 @@ Simulasi lokal mencakup bentuk gambar, ruang tepi dan rotasi. Jalankan `clang -O
 
 ## Kiri dan kanan terbalik di layar teman
 
-Pasang v0.3.6 sebagai pembaruan, lalu tutup penuh dan buka kembali Discord. Pengaturan Mirror sebelumnya tetap tersimpan. Jika gambar di sisi penerima terbalik, buka **♫ BGM → Kamera** dan ketuk **Balik kiri ↔ kanan** sekali untuk mengubahnya. Perubahan berlaku saat video berjalan. Setelan rotasi, rasio dan BGM tetap sama.
+Pasang v0.3.7 sebagai pembaruan, lalu tutup penuh dan buka kembali Discord. Pengaturan Mirror sebelumnya tetap tersimpan. Jika gambar di sisi penerima terbalik, buka **♫ BGM → Kamera** dan ketuk **Balik kiri ↔ kanan** sekali untuk mengubahnya. Perubahan berlaku saat video berjalan. Setelan rotasi, rasio dan BGM tetap sama.
 
 1. Tes di VC privat dengan kedua lensa tertutup. Pastikan teman sudah melihat MP4. Jika kamera asli muncul, segera matikan kamera Discord.
 2. Ketuk **Tes arah 5 dtk**. Selama tes, semua penonton di VC bisa melihat tanda di atas video. Tombol **Hentikan tes** menghapus tanda lebih awal. MP4 asli tidak berubah.
@@ -74,7 +88,7 @@ Uji pertama di VC privat dengan kedua lensa tertutup dan periksa hasil dari sisi
 
 ## Perbaikan C01 di 0.3.1
 
-Jika kamera fisik terlihat, matikan kamera Discord terlebih dahulu. Perbarui ZIP di atas plugin lama, tutup penuh Discord dan buka lagi. Cek angka **0.3.6** di panel Kamera sebelum menguji. Aktifkan kamera virtual sebelum menyalakan kamera Discord dan tutup kedua lensa saat uji privat. Pastikan teman melihat klip yang dipilih.
+Jika kamera fisik terlihat, matikan kamera Discord terlebih dahulu. Perbarui ZIP di atas plugin lama, tutup penuh Discord dan buka lagi. Cek angka **0.3.7** di panel Kamera sebelum menguji. Aktifkan kamera virtual sebelum menyalakan kamera Discord dan tutup kedua lensa saat uji privat. Pastikan teman melihat klip yang dipilih.
 
 - 0.3.0 hanya mendukung pembaca YUV kamera NDK. 0.3.1 juga mencoba sesi Camera2 Java biasa dengan satu output. Tujuan kamera dialihkan ke pembaca terpisah. Plugin membuang gambar fisiknya tanpa membaca piksel dan menulis MP4 ke tujuan semula dalam format YUV atau melalui Canvas. BGM otomatis menunggu konfirmasi penulisan lokal.
 - Sesi Camera2 yang terdeteksi dengan beberapa output, mode khusus dan jalur Camera1 lama yang terdeteksi ditolak selama kamera virtual aktif. Pengaman ini hanya berlaku jika jalur terkait berhasil dipantau. Kamera tetap bisa tampil pada jalur lain. Jangan gunakan sebagai pelindung privasi.
@@ -115,7 +129,7 @@ Tes host mencakup batas input video, frame pertama, loop, rotasi, penggantian YU
 - Geser posisi, Jeda, Stop, Ulangi lagu, Prev dan Next. Memilih lagu lain saat pemutaran aktif akan melanjutkan pemutaran jika input yang sama masih aktif.
 - Daftar lagu → judul → Hapus salinan hanya menghapus file dalam penyimpanan plugin. MP3 asli tetap ada. Koleksi Sunbird tidak ikut dipindahkan.
 - Salinan MP3 dan pengaturan ada di penyimpanan lokal plugin pada instalasi Discord tersebut. Akun lain di instalasi yang sama bisa mengaksesnya. Menghapus data aplikasi atau mencopot plugin dapat menghapus koleksi. Plugin tidak mengunggah file atau menyimpan rekaman mic. Discord menangani pengiriman suara campuran.
-- Status input mengikuti stream AAudio atau AudioRecord komunikasi di proses Discord, tidak mengetahui status mute, channel, atau penerima. Pemrosesan suara Discord bisa meredam musik. Jalur audio selain AAudio dan AudioRecord Java PCM16/float mono atau stereo dengan preset komunikasi belum didukung.
+- Status input mengikuti stream AAudio atau AudioRecord komunikasi di proses Discord, tidak mengetahui status mute, channel, atau penerima. Pemrosesan suara Discord bisa meredam musik. Format yang didukung adalah PCM16 dan float mono atau stereo. Lihat ketentuan sumber AudioRecord di 0.3.7.
 
 ## Jalur mic di 0.1.3
 
