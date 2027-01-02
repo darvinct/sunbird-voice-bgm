@@ -18,6 +18,23 @@ int main(void){
  assert(strcmp(cmd("F6"),"ok")&&fill==5);
  assert(!strcmp(cmd("A0"),"ok"));
  render(854,480,0,3);assert(viewW==1280&&viewH==719);
+ // Desktop profile uses A0 + F0. Emulate a 16:9 receiver fitting
+ // either a portrait stream (double padding) or a landscape stream.
+ render(854,480,4,3);
+ assert(viewH==228);
+ int oldWidth=356*720/1280;
+ int oldHeight=356*viewH/720;
+ assert(oldWidth==200&&oldHeight==112);
+ assert(!strcmp(cmd("F0"),"ok"));
+ for(int sensor=0;sensor<4;sensor++){
+  render(854,480,fill,sensor);
+  assert(viewW==1280&&viewH==719);
+  assert(632*viewW/1280==632&&356*viewH/720==355);
+  render(1280,720,fill,sensor);
+  assert(viewW==1280&&viewH==720);
+  assert(planeData[0]==120&&planeData[1280*720-1]==120);
+ }
+ puts("PASS desktop A0/F0 with 854x480 and 1280x720 across all sensor orientations");
  int dims[][2]={{854,480},{1280,720},{720,1280},{480,480}};
  for(int i=0;i<4;i++){
   int a=dims[i][0],b=dims[i][1];

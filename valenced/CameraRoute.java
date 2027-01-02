@@ -25,6 +25,37 @@ final class CameraRoute {
     private volatile String issue="";
     private volatile Feed current;
     private CameraDevice owner;
+    // Only the in-process Camera2 consumer should see the virtual sensor.
+    // Preserve the physical angle used for the existing mirror-axis control.
+    private final ThreadLocal<Boolean> readingSensor=new ThreadLocal<>();
+    private volatile boolean desktop,orientationRead;
+    private boolean orientationHook;
+    private volatile int displayTurns;
+    void display(int turns){
+        if(turns>=0&&turns<4)displayTurns=turns;
+    }
+    boolean desktopAvailable(){return installed&&orientationHook&&!closed;}
+    boolean desktopRead(){return orientationRead;}
+    private void installOrientation(){
+        orientationHook=hook(CameraCharacteristics.class,"get",new XC_MethodHook(){
+            protected void afterHookedMethod(MethodHookParam p){
+                if(!enabled||!desktop||closed||p.hasThrowable()||p.args.length!=1||
+                   !(p.getResult() instanceof Integer)||readingSensor.get()!=null)return;
+                try{
+                    if(!CameraCharacteristics.SENSOR_ORIENTATION.equals(p.args[0]))return;
+                    CameraCharacteristics cc=(CameraCharacteristics)p.thisObject;
+                    Integer facing=cc.get(CameraCharacteristics.LENS_FACING);
+                    if(facing==null||(facing!=CameraCharacteristics.LENS_FACING_FRONT&&
+                            facing!=CameraCharacteristics.LENS_FACING_BACK))return;
+                    int turns=displayTurns;
+                    int sensor=facing==CameraCharacteristics.LENS_FACING_FRONT?turns:(4-turns)%4;
+                    if(!enabled||!desktop||closed)return;
+                    p.setResult(sensor*90);
+                    orientationRead=true;
+                }catch(Throwable ignored){}
+            }
+        });
+    }
     private CameraManager manager;
     private volatile CameraManager.AvailabilityCallback availability;
     private volatile long unavailableAt;
@@ -128,6 +159,7 @@ final class CameraRoute {
                 }
             });
             installed=open&&sessions&&outputs&&target&&close;
+            if(installed)installOrientation();
         }catch(Throwable ignored){installed=false;}
     }
     private synchronized Surface mapTarget(Surface s){
@@ -163,10 +195,11 @@ final class CameraRoute {
             }else p.args[0]=Collections.singletonList(wrapped?new OutputConfiguration(sink):sink);
         }
         try{
+            readingSensor.set(true);
             CameraManager cm=(CameraManager)context.getSystemService(Context.CAMERA_SERVICE);
             Integer angle=cm.getCameraCharacteristics(device.getId()).get(CameraCharacteristics.SENSOR_ORIENTATION);
             if(angle!=null&&angle>=0&&angle%90==0)current.sensor=angle/90%4;
-        }catch(Throwable ignored){}
+        }catch(Throwable ignored){}finally{readingSensor.remove();}
     }
     private synchronized void releaseDevice(Object device){
         if(owner!=null&&owner!=device)return;
@@ -176,12 +209,13 @@ final class CameraRoute {
         Feed f=current;current=null;
         if(f!=null){f.release();engine.camera("J0");}
     }
-    synchronized String arm(boolean on){
+    synchronized String arm(boolean on,boolean wide){
+        if(on&&wide&&!desktopAvailable())return "Mode desktop tidak tersedia. Matikan mode ini dulu.";
         if(closed)return "Kamera tidak tersedia";
         if(!on&&owner!=null&&current!=null&&current.active())return "Matikan kamera Discord dulu";
         String reply=engine.camera(on?"E1":"E0");
         if("ok".equals(reply)){
-            enabled=on;issue="";cameraOpenAt=0;watchCamera(on);
+            orientationRead=false;desktop=on&&wide;enabled=on;issue="";cameraOpenAt=0;watchCamera(on);
             if(!on){owner=null;releaseFeed();}
         }
         return reply;
